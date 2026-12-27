@@ -79,6 +79,7 @@ git init -b main
 | **利用者** | `./factory-ctl review --changed <paths...>` | 4並列専門レビューエージェント（Security / Architecture / Data Integrity / Spec Alignment）単体実行 |
 | **隔離・Day-2** | `./factory-ctl sandbox-run --cmd "<worker>" --mode auto\|docker\|workspace` | `holdout/` 物理除外＆`--network none` 隔離環境でワーカー実行→Patch Firewall→外側Blueprint検証 |
 | **隔離・Day-2** | `./factory-ctl day2-heal --incident <json> --cmd "<worker>"` | Day-2閉ループ（障害再現→L3 Holdout進化案分離→隔離自律修復→外側回帰検証→台帳記録） |
+| **並列フリート** | `./factory-ctl queue --manifest <tasks.json>` | 複数隔離サンドボックス並列稼働＋投機合流セマンティック・マージキュー（意味的衝突の自動検知・退避） |
 | **設置運営者** | `./factory-ctl telemetry` | Factory Run Ledger（`.factory-runs/history.jsonl`）のKPI・MTTR・隔離コスト集計表示 |
 | **利用者** | `./factory-ctl run --format pretty\|brief\|json` | 5層ハーネス実行（人間向け8行サマリ / 1画面Decision Brief / JSON） |
 | **利用者** | `./factory-ctl brief --changed <paths...>` | L2人間承認用の1画面 Decision Brief 生成 |

@@ -554,6 +554,7 @@ def run_in_sandbox(
                 "patch_bytes": len(patch_info["patch_text"].encode("utf-8")),
                 "firewall_passed": patch_info["firewall_passed"],
                 "firewall_violations": patch_info["firewall_violations"],
+                "patch_text": patch_info["patch_text"],
                 "patch_preview": patch_info["patch_text"][:1500],
             },
             "outer_verification": outer_info,

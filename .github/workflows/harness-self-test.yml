@@ -56,3 +56,6 @@ jobs:
 
       - name: Run Physical Sandbox & Day-2 Closed-Loop Tests (SD1-SD6)
         run: pytest experiments/test_sandbox_and_day2.py -v
+
+      - name: Run Parallel Fleet & Semantic Merge Queue Tests (MQ1-MQ5)
+        run: pytest experiments/test_merge_queue.py -v
