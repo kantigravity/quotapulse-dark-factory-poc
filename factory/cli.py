@@ -548,10 +548,31 @@ def cmd_telemetry(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_queue(args: argparse.Namespace) -> int:
+    import day2  # noqa: E402
+    import merge_queue  # noqa: E402
+
+    raw = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+    raw_tasks = raw["tasks"] if isinstance(raw, dict) else raw
+    tasks = [merge_queue.QueueTask(**t) for t in raw_tasks]
+    res = merge_queue.run_merge_queue(
+        tasks,
+        max_workers=args.max_workers,
+        mode=args.mode,
+        apply_admitted=args.apply,
+        ledger_path=None if args.no_telemetry else day2.DEFAULT_LEDGER_PATH,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(merge_queue.render_queue_pretty(res))
+    return 0 if res["all_admitted"] else 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="factory-ctl",
-        description="Software Dark Factory Unified CLI (Bootstrap, Blueprint, Sandbox, Day-2, Operator & User UX)",
+        description="Software Dark Factory Unified CLI (Bootstrap, Blueprint, Sandbox, Day-2, Merge Queue, Operator & User UX)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -607,6 +628,15 @@ def main() -> None:
     p_d2.add_argument("--no-telemetry", action="store_true")
     p_d2.add_argument("--json", action="store_true")
     p_d2.set_defaults(func=cmd_day2_heal)
+
+    p_q = sub.add_parser("queue", help="[Fleet] Run parallel isolated workers & gate admission via Speculative Semantic Merge Queue")
+    p_q.add_argument("--manifest", required=True, help="Path to JSON manifest listing parallel QueueTask items")
+    p_q.add_argument("--mode", choices=["auto", "docker", "workspace"], default="auto")
+    p_q.add_argument("--max-workers", type=int, default=4)
+    p_q.add_argument("--apply", action="store_true", help="Apply admitted patches to host repo in admission order")
+    p_q.add_argument("--no-telemetry", action="store_true")
+    p_q.add_argument("--json", action="store_true")
+    p_q.set_defaults(func=cmd_queue)
 
     p_tel = sub.add_parser("telemetry", help="[Operator] Show aggregated KPIs from Factory Run Ledger (.factory-runs/history.jsonl)")
     p_tel.add_argument("--ledger", default=None)

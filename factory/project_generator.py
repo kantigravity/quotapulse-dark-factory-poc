@@ -47,6 +47,7 @@ def generate_custom_project(dest: Path, app_name: str, owner: str = "your-github
         "factory/reviewers.py",
         "factory/sandbox.py",
         "factory/day2.py",
+        "factory/merge_queue.py",
         "factory/blueprints/default-feature.yaml",
         "factory/spec_linter.py",
         "factory/project_generator.py",
