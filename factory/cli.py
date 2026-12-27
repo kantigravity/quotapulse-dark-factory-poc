@@ -212,27 +212,45 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_verify_all(args: argparse.Namespace) -> int:
-    """Third-party reproducibility: run doctor + lint-spec + 5-stage harness + 7-experiment audit."""
-    print("=== 1/4 Factory Doctor ===")
+    """Third-party reproducibility: Doctor + Spec Pre-Flight + Blueprint/Hybrid Review + Sandbox + Experiments."""
+    import sandbox  # noqa: E402
+    import semantic_reviewer  # noqa: E402
+
+    print("=== 1/5 Factory Doctor ===")
     if cmd_doctor(argparse.Namespace(json=False)) != 0:
         print("Doctor failed. Run `./factory-ctl init` first.")
         return 1
 
-    print("\n=== 2/4 Spec Pre-Flight Linter ===")
+    print("\n=== 2/5 Spec Pre-Flight Linter ===")
     lint_rc = cmd_lint_spec(argparse.Namespace(spec=None, json=False))
     if lint_rc != 0:
         print("Spec Pre-Flight reported unresolved blockers.")
         return 1
 
-    print("\n=== 3/4 5-Stage Dark Factory Harness ===")
-    res = factory_runner.run_pipeline(changed_paths=None, actor="agent")
-    print(factory_runner.render_pretty_summary(res))
-    if not res["all_harness_green"]:
+    print("\n=== 3/5 Blueprint Orchestrator (5-Stage Harness + 4 Parallel Specialists + Hybrid Semantic) ===")
+    bp = blueprint.run_blueprint(changed_paths=None, actor="agent")
+    print(blueprint.render_blueprint_pretty(bp))
+    if not bp["all_green"]:
+        return 1
+    hyb = semantic_reviewer.run_hybrid_specialist_reviews(changed_paths=None)
+    sem_v = hyb.get("semantic_verdict") or {}
+    print(f"  [Hybrid Semantic] {sem_v.get('status', 'SKIP')}: {sem_v.get('summary', 'short-circuited')}")
+    if not hyb["passed"]:
+        return 1
+
+    print("\n=== 4/5 Physical Isolation Sandbox Smoke Check ===")
+    sb = sandbox.run_in_sandbox(
+        "python3 -c 'import pathlib; assert not pathlib.Path(\"holdout\").exists(); print(\"SANDBOX_ISOLATION_OK\")'",
+        mode="auto",
+        verify_outer=False,
+    )
+    print(sandbox.render_sandbox_pretty(sb))
+    if not sb["all_green"]:
         return 1
 
     exp_script = ROOT / "experiments" / "run_experiments.py"
     if exp_script.exists() and not args.skip_experiments:
-        print("\n=== 4/4 7-Experiment Fault-Injection Audit (E1-E7) ===")
+        print("\n=== 5/5 Empirical Fault-Injection & Factory Capability Suites ===")
         proc = subprocess.run([factory_runner.PYTHON, str(exp_script)], cwd=str(ROOT), capture_output=True, text=True)
         if proc.returncode != 0:
             print(proc.stdout)
@@ -246,8 +264,31 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 f"L5={exp['regime_comparison']['B_pure_dark_factory_L5']}, "
                 f"L4.5={exp['regime_comparison']['C_governed_dark_factory_L4_5']})"
             )
+
+        if getattr(args, "full", False):
+            suites = [
+                "experiments/test_blueprint_and_reviewers.py",
+                "experiments/test_sandbox_and_day2.py",
+                "experiments/test_merge_queue.py",
+                "experiments/test_semantic_review_boundary.py",
+            ]
+            pytest_cmd = [factory_runner.PYTHON, "-m", "pytest", *suites, "-v"]
+        else:
+            pytest_cmd = [
+                factory_runner.PYTHON,
+                "-m",
+                "pytest",
+                "experiments/test_semantic_review_boundary.py",
+                "experiments/test_sandbox_and_day2.py",
+                "-k",
+                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6",
+                "-v",
+            ]
+        p_res = subprocess.run(pytest_cmd, cwd=str(ROOT))
+        if p_res.returncode != 0:
+            return p_res.returncode
     else:
-        print("\n=== 4/4 Experiments skipped (no experiments/run_experiments.py or --skip-experiments) ===")
+        print("\n=== 5/5 Experiments skipped (standalone project or --skip-experiments) ===")
 
     print("\nALL REPRODUCIBILITY VERIFICATION CHECKS PASSED!")
     return 0
@@ -447,15 +488,19 @@ def cmd_scaffold_feature(args: argparse.Namespace) -> int:
 
 
 def cmd_review(args: argparse.Namespace) -> int:
-    """Run all 4 parallel specialist review agents (Security / Arch / Data / Spec)."""
-    out = reviewers.run_parallel_specialist_reviews(changed_paths=args.changed or None)
+    """Run all 4 parallel specialist review agents (+ optional Layer 2 Hybrid Semantic Reviewer)."""
+    if getattr(args, "semantic", False):
+        import semantic_reviewer  # noqa: E402
+
+        out = semantic_reviewer.run_hybrid_specialist_reviews(changed_paths=args.changed or None)
+    else:
+        out = reviewers.run_parallel_specialist_reviews(changed_paths=args.changed or None)
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
-        print(
-            f"=== Parallel Specialist Review ({out['parallel_wall_ms']} ms wall, "
-            f"{out['total_estimated_tokens']} est. tokens) ==="
-        )
+        header = "Hybrid Deterministic + Semantic Review" if out.get("hybrid_mode") else "Parallel Specialist Review"
+        wall = out.get("total_wall_ms", out["parallel_wall_ms"])
+        print(f"=== {header} ({wall} ms wall, {out['total_estimated_tokens']} est. tokens) ===")
         for v in out["verdicts"]:
             print(f"  [{v['status']:7s}] {v['specialist']:15s}: {v['summary']} ({v['duration_ms']} ms)")
             for f in v["findings"]:
@@ -580,8 +625,9 @@ def main() -> None:
     p_init.add_argument("--skip-pip", action="store_true")
     p_init.set_defaults(func=cmd_init)
 
-    p_ver = sub.add_parser("verify-all", help="[Bootstrap] Run full third-party verification suite (doctor + lint + harness + experiments)")
+    p_ver = sub.add_parser("verify-all", help="[Bootstrap] Run full third-party verification suite (doctor + lint + blueprint + sandbox + experiments)")
     p_ver.add_argument("--skip-experiments", action="store_true")
+    p_ver.add_argument("--full", action="store_true", help="Run all 28 empirical checks including multi-container Docker suites")
     p_ver.set_defaults(func=cmd_verify_all)
 
     p_new = sub.add_parser("new-project", help="[Bootstrap] Scaffold a standalone Dark Factory + custom verification project")
@@ -604,8 +650,9 @@ def main() -> None:
     p_bp.add_argument("--json", action="store_true")
     p_bp.set_defaults(func=cmd_blueprint)
 
-    p_rev = sub.add_parser("review", help="[Review] Run 4 Parallel Specialist Review Agents (Security/Arch/Data/Spec)")
+    p_rev = sub.add_parser("review", help="[Review] Run 4 Parallel Specialist Review Agents (+ optional --semantic Layer 2)")
     p_rev.add_argument("--changed", nargs="*", default=[])
+    p_rev.add_argument("--semantic", action="store_true", help="Also run Layer 2 Semantic/LLM reviewer with confidence & consensus gating")
     p_rev.add_argument("--json", action="store_true")
     p_rev.set_defaults(func=cmd_review)
 
