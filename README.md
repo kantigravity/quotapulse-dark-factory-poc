@@ -1,40 +1,89 @@
-# QuotaPulse Software Dark Factory PoC
+# Software Dark Factory PoC（QuotaPulse 検証環境 & 再現スターター）
 
-X投稿（`@cu30rry_`）で議論されている **「エージェント環境全体（ADE / Git Forge / Software Factory / Harness / Plugin / MCP）のアーキテクチャと技術選定」**、形式検証（Bend 2 / Z3 SMT）、および **ヒューマンストップゲート設計** の実証トライアルプロジェクトです。
+AI駆動開発の **6層エージェント環境アーキテクチャ（ADE / Git Forge / Software Factory / Harness / Plugin・Hooks / MCP）** を、誰でも手元および自身のGitHubリポジトリで **1コマンド構成・実動検証** できる実証プロジェクトです。
 
-## 開発対象サンプルSaaS: QuotaPulse
-B2B向け **API従量課金・マルチテナントクレジット台帳・請求管理SaaS**。
-- 純粋関数型コア: `app/core/`（残高保存則・オーバードラフト上限・冪等性・請求状態機械）
-- インペラティブシェル: `app/shell/`（SQLite永続化・テナント排他制御・Stripe/Slack連携）
+- **リポジトリ構成の分離**:
+  - **ファクトリー本体（再利用可能）**: `factory/`（`factory.yaml` 設定駆動ランナー・`cli.py`・`spec_linter.py`・`project_generator.py`・境界ポリシー・Hook）、`mcp-server/`、`factory-ctl`、`.github/workflows/`
+  - **サンプル検証対象SaaS（QuotaPulse）**: `app/`（純粋関数型コア＋SQLite/DTUシェル）、`specs/`（NLSpec＋ADR＋Z3形式法則）、`dtu/`（Stripe/Slack Digital Twin）、`holdout/`（隔離E2Eシナリオ＋SHA-256封印）
 
-## 6層エージェント環境構成
-1. **ADE**: Antigravity + 非対話CLIランナー (`factory/runner/factory_runner.py`)
-2. **Git Forge**: ローカルGit + 保護パス境界・署名付きハーネスレシート
-3. **Software Factory Spec**: Open Factory Spec (OFS v0.2) 風 `factory/factory.yaml` + NLSpec (`specs/quota-pulse-spec.md`)
-4. **Harness**:
-   - 境界・改ざん検知 (`holdout/manifest.sha256`)
-   - Architecture Fitness（`app/core/` 純粋性・行数制限）
-   - Z3 SMT形式検証 (`specs/laws/credit_ledger_laws.py`, 参考Bend 2仕様 `credit_ledger_laws.bend`)
-   - Hypothesis Stateful Property-Based Testing (`app/tests/test_core.py`)
-   - 隔離Holdout E2Eシナリオ (`holdout/scenarios.py`) + Stripe/Slack Digital Twin Universe (`dtu/twins.py`)
-5. **Plugin / Hooks**: `factory/policies/boundary-policy.json`, `factory/hooks/pre-commit-gate.sh`
-6. **MCP**: 最小権限ローカルMCPサーバー (`mcp-server/factory_mcp_server.py`)
+---
 
-## クイックスタート
+## 前提要件
+- **必須**: Python 3.10+ (`python3`, `venv`), `git`
+- **GitHub連携検証時（任意）**: GitHub CLI (`gh`)
+- **4言語ベンチマーク再現時（任意）**: Node.js 20+ (`npm`), Rust (`cargo`), Bend 2 (`curl -fsSL https://bend-lang.com/install.sh | sh`)
+
+---
+
+## パスA: このリポジトリ（QuotaPulse PoC）をゼロから再現・検証する（約60秒）
 
 ```bash
-# 1. ベースラインの全5ステージハーネス実行
-.venv/bin/python3 factory/runner/factory_runner.py --changed app/shell/service.py
+git clone https://github.com/kantigravity/quotapulse-dark-factory-poc.git
+cd quotapulse-dark-factory-poc
 
-# 2. L2リスク階層（コア変更）のストップゲート挙動確認
-.venv/bin/python3 factory/runner/factory_runner.py --changed app/core/ledger.py
+# 1. 仮想環境(.venv)・Z3/Hypothesis・git pre-commitフックを一括セットアップ＆診断
+./factory-ctl init
 
-# 3. 7種の故障注入・改ざん・仕様曖昧性実験を一括実行
-.venv/bin/python3 experiments/run_experiments.py
+# 2. 全検証を一括再現（Doctor + Spec Pre-Flight + 5層ハーネス + 7種故障注入実験 E1-E7）
+./factory-ctl verify-all
 ```
 
-検証結果レポートは `docs/validation-report.md` および `experiments/results.json` を参照してください。
+---
 
-## 多言語・検証スタック比較ベンチマーク (`benchmarks/`)
-Python+Z3 / TypeScript (strict+Zod+fast-check) / Rust (`#![no_std]`+Typestate) / Bend 2.0.41 の4スタック比較は `benchmarks/run_polyglot_benchmark.py` および `docs/polyglot-comparison-report.md` を参照してください。
+## パスB: ファクトリー自体＋独自の検証用プロジェクトをゼロから新規構成して動かす
 
+QuotaPulse に依存せず、**あなた自身のダークファクトリーと最小検証用SaaSプロジェクト**を別ディレクトリに生成し、ゼロから稼働・検証できます。
+
+```bash
+# 1. 再利用可能なファクトリー本体＋独自プロジェクト一式を生成
+./factory-ctl new-project ../my-dark-factory --name InvoiceGuard --owner <your-github-handle>
+
+# 2. 生成先へ移動して初期化＆5層ハーネス稼働確認
+cd ../my-dark-factory
+git init -b main
+./factory-ctl init
+./factory-ctl lint-spec
+./factory-ctl run --format pretty
+
+# 3. 動作確認: app/core/domain.py にバグ（または import os）を入れて ./factory-ctl run で即座に阻止されることを体感！
+```
+
+---
+
+## パスC: 自分の GitHub リポジトリで CI・ブランチ保護・L0–L3 ストップゲートを再現する
+
+```bash
+# Dry-run で設定内容を確認
+./factory-ctl setup-github --owner <your-github-handle> --repo <your-repo-name> --dry-run
+
+# CODEOWNERS書き換え・5ラベル作成・mainブランチ保護を一括適用（要 gh auth login）
+./factory-ctl setup-github --owner <your-github-handle> --repo <your-repo-name>
+```
+
+---
+
+## 日常コマンド一覧 (`./factory-ctl`)
+
+| 対象 | コマンド | 用途 |
+| :--- | :--- | :--- |
+| **環境構築・再現** | `./factory-ctl init` | `.venv`・依存パッケージ・pre-commitフック一括導入＋Doctor実行 |
+| **環境構築・再現** | `./factory-ctl verify-all` | Doctor + Spec Pre-Flight + 5層ハーネス + E1〜E7故障注入監査を一括実行 |
+| **環境構築・再現** | `./factory-ctl new-project <dir> --name <App>` | 独立したファクトリー＋独自検証プロジェクトを新規生成 |
+| **設置運営者** | `./factory-ctl doctor` | 7項目健全性診断（MCP Holdout遮断・封印・Arch余力85%警告・Harness Tax） |
+| **設置運営者** | `./factory-ctl seal` | L3保護ファイル更新後の SHA-256 マニフェスト差分再封印 |
+| **設置運営者** | `./factory-ctl setup-github --owner U --repo R` | `CODEOWNERS`・5ラベル・`main`ブランチ保護の自動構築 |
+| **設置運営者** | `./factory-ctl scaffold-feature <name>` | 新要件追加時の4層同期チェックリスト出力 |
+| **利用者** | `./factory-ctl lint-spec` | エージェント起動前の仕様曖昧性・クロスAPI規約チェック（100点採点） |
+| **利用者** | `./factory-ctl triage <paths...>` | 着手前の Risk Tier（L0–L3）＆ストップゲート事前プレビュー |
+| **利用者** | `./factory-ctl run --format pretty\|brief\|json` | 5層ハーネス実行（人間向け8行サマリ / 1画面Decision Brief / JSON） |
+| **利用者** | `./factory-ctl brief --changed <paths...>` | L2人間承認用の1画面 Decision Brief 生成 |
+
+---
+
+## 実証レポート・詳細ドキュメント
+- 第三者向け再現・検証手順書: `docs/reproducibility-guide.md`
+- 6層アーキテクチャ＆7種実験検証レポート: `docs/validation-report.md`
+- 4言語比較レポート（Python+Z3 / TypeScript / Rust / Bend 2.0.41）: `docs/polyglot-comparison-report.md`
+- 自律コーディングループ実地レポート: `docs/autonomous-loop-report.md`
+- 設置運営者×利用者 UX検証・改善レポート: `docs/ux-evaluation-and-improvements.md`
+- ADR（技術選定・ストップゲート）: `specs/adr/001-agent-environment-stack.md`, `specs/adr/002-human-stop-gates.md`

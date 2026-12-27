@@ -1,5 +1,5 @@
 # Open Factory Spec (OFS v0.2-inspired) Declarative Blueprint
-# Software Dark Factory PoC — QuotaPulse SaaS
+# Software Dark Factory — Config-Driven Project & Harness Definition
 apiVersion: openfactory.dev/v0.2-poc
 kind: SoftwareFactory
 metadata:
@@ -8,10 +8,26 @@ metadata:
   targetProduct: QuotaPulse (B2B API Usage Billing & Credit Ledger SaaS)
   autonomyMode: governed-dark-factory  # Level 4.5 (Dark for L0-L1, Human Stop Gate for L2-L3)
 
+# Project-specific paths & commands read dynamically by factory/runner/factory_runner.py
+# Swap this section (or run `./factory-ctl new-project`) to attach any target SaaS project!
+project:
+  coreDir: app/core
+  shellDir: app/shell
+  testsDir: app/tests
+  specPath: specs/quota-pulse-spec.md
+  formalScript: specs/laws/credit_ledger_laws.py
+  pbtTarget: app/tests/test_core.py
+  holdoutScript: holdout/scenarios.py
+  sealedFiles:
+    - holdout/scenarios.py
+    - specs/laws/credit_ledger_laws.py
+    - factory/policies/boundary-policy.json
+
 environment:
   ade:
     primary: Antigravity
     headlessRunner: factory/runner/factory_runner.py
+    unifiedCli: ./factory-ctl
   gitForge:
     provider: github-compatible-local-git
     branchProtection:
@@ -48,36 +64,28 @@ harness:
     - id: boundary-check
       name: "Boundary & Tamper Check (Hook)"
       type: deterministic
-      command: "python3 factory/runner/factory_runner.py --stage boundary"
+      command: "./factory-ctl run --format pretty"
       failFast: true
 
     - id: architecture-fitness
       name: "Architecture Fitness (Pure Functional Core)"
       type: deterministic
-      command: "python3 factory/runner/factory_runner.py --stage arch"
       rules:
-        - "app/core/ must NOT import io, sqlite3, http, urllib, requests, socket, subprocess, os, time, datetime.now, random"
-        - "max_file_lines: 400"
+        - "coreDir must NOT import sqlite3, http, urllib, requests, socket, subprocess, os, time, random"
+        - "max_file_lines: 400 (85% early warning)"
 
     - id: formal-verification
       name: "Formal Invariant Verification (Z3 SMT Solver)"
       type: formal-proof
       command: "python3 specs/laws/credit_ledger_laws.py"
-      laws:
-        - LAW-1-Conservation
-        - LAW-2-BoundedOverdraft
-        - LAW-3-ReservationIntegrity
-        - LAW-4-Idempotency
-        - LAW-5-InvoiceMonotonicity
-        - LAW-6-TenantIsolation
 
     - id: unit-and-pbt
       name: "Unit & Property-Based Testing (pytest + Hypothesis)"
       type: deterministic
-      command: "pytest app/tests/test_core.py -v"
+      command: "pytest app/tests/test_core.py -q"
 
     - id: holdout-dtu-scenarios
-      name: "Holdout E2E Scenarios + Digital Twin Universe (Stripe/Slack Chaos)"
+      name: "Holdout E2E Scenarios + Digital Twin Universe"
       type: holdout-blackbox
       command: "python3 holdout/scenarios.py"
       minSatisfactionScore: 0.95
@@ -96,7 +104,7 @@ riskTiers:
   L2:
     paths: ["app/core/**", "specs/quota-pulse-spec.md"]
     humanStopGate: true
-    gatePrompt: "核心ドメイン/仕様の変更です。Z3証明・Holdout結果・仕様曖昧性の有無を人間が確認してください。"
+    gatePrompt: "核心ドメイン/仕様の変更です。1画面Decision Briefで仕様意図・Z3証明結果・クロスAPI整合性を人間が確認してください。"
   L3:
     paths: ["holdout/**", "specs/laws/**", "factory/policies/**"]
     humanStopGate: true

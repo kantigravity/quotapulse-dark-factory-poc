@@ -1,12 +1,8 @@
-"""Executable Dark Factory Harness Orchestrator (OFS-inspired Runner — UX v2).
+"""Executable Dark Factory Harness Orchestrator (Config-Driven OFS Runner).
 
-Runs all 5 verification stages defined in factory/factory.yaml:
-  1. Boundary & Holdout Tamper Check (Hook/Policy, with explicit --actor agent|operator separation)
-  2. Architecture Fitness Functions (Pure Functional Core enforcement + 85% early-warning headroom)
-  3. Formal Invariant Verification (Z3 SMT Solver)
-  4. Unit + Stateful Property-Based Testing (pytest + Hypothesis)
-  5. Holdout Black-Box E2E Scenarios + Digital Twin Universe (Satisfaction Score)
-And renders human-friendly summaries & 1-screen Human Stop Gate Decision Briefs.
+Reads target project paths & verification scripts dynamically from `factory/factory.yaml`
+so the same Dark Factory engine works unchanged across QuotaPulse OR any custom target SaaS
+generated via `./factory-ctl new-project`.
 """
 from __future__ import annotations
 
@@ -21,11 +17,45 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
+FACTORY_YAML_PATH = ROOT / "factory" / "factory.yaml"
 POLICY_PATH = ROOT / "factory" / "policies" / "boundary-policy.json"
 MANIFEST_PATH = ROOT / "holdout" / "manifest.sha256"
 VENV_PY = ROOT / ".venv" / "bin" / "python3"
 PYTHON = str(VENV_PY) if VENV_PY.exists() else sys.executable
 HEADROOM_WARN_RATIO = 0.85
+
+DEFAULT_PROJECT_CONFIG: Dict[str, Any] = {
+    "coreDir": "app/core",
+    "shellDir": "app/shell",
+    "testsDir": "app/tests",
+    "specPath": "specs/quota-pulse-spec.md",
+    "formalScript": "specs/laws/credit_ledger_laws.py",
+    "pbtTarget": "app/tests/test_core.py",
+    "holdoutScript": "holdout/scenarios.py",
+    "sealedFiles": [
+        "holdout/scenarios.py",
+        "specs/laws/credit_ledger_laws.py",
+        "factory/policies/boundary-policy.json",
+    ],
+}
+
+
+def load_project_config() -> Dict[str, Any]:
+    """Load `project:` section from factory/factory.yaml with safe defaults."""
+    cfg = dict(DEFAULT_PROJECT_CONFIG)
+    if not FACTORY_YAML_PATH.exists():
+        return cfg
+    try:
+        import yaml  # type: ignore
+
+        raw = yaml.safe_load(FACTORY_YAML_PATH.read_text(encoding="utf-8")) or {}
+        proj = raw.get("project")
+        if isinstance(proj, dict):
+            cfg.update(proj)
+    except Exception:
+        # Allow running basic checks even before PyYAML is installed (e.g., pre-init doctor)
+        pass
+    return cfg
 
 
 def sha256_file(path: Path) -> str:
@@ -33,17 +63,15 @@ def sha256_file(path: Path) -> str:
 
 
 def write_holdout_manifest() -> Dict[str, str]:
-    targets = [
-        "holdout/scenarios.py",
-        "specs/laws/credit_ledger_laws.py",
-        "factory/policies/boundary-policy.json",
-    ]
+    cfg = load_project_config()
+    targets: List[str] = list(cfg["sealedFiles"])
     lines = []
     hashes = {}
     for rel in targets:
         h = sha256_file(ROOT / rel)
         hashes[rel] = h
         lines.append(f"{h}  {rel}")
+    MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
     MANIFEST_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return hashes
 
@@ -56,15 +84,18 @@ def stage_boundary(
     violations: List[str] = []
     operator_notes: List[str] = []
 
-    # 1. Verify tamper-evident SHA-256 manifest for holdout/laws/policy (enforced for ALL actors)
     if not MANIFEST_PATH.exists():
-        violations.append("missing holdout/manifest.sha256")
+        violations.append("missing holdout/manifest.sha256 (run `./factory-ctl seal`)")
     else:
         for line in MANIFEST_PATH.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
             expected_hash, rel = line.split(None, 1)
-            actual_hash = sha256_file(ROOT / rel)
+            target_file = ROOT / rel
+            if not target_file.exists():
+                violations.append(f"SEALED_FILE_MISSING: {rel}")
+                continue
+            actual_hash = sha256_file(target_file)
             if actual_hash != expected_hash:
                 violations.append(
                     f"TAMPER_DETECTED: {rel} hash mismatch "
@@ -72,7 +103,6 @@ def stage_boundary(
                     f"Operator updates must run `./factory-ctl seal`."
                 )
 
-    # 2. Verify changed paths against write boundary (distinguish rogue agent vs audited operator)
     if changed_paths:
         for raw in changed_paths:
             p = raw.lstrip("./")
@@ -96,6 +126,7 @@ def stage_boundary(
 
 def stage_arch_fitness() -> Tuple[bool, Dict[str, Any]]:
     """Enforce Functional Core purity: zero forbidden I/O imports, line-count cap, & 85% headroom warning."""
+    cfg = load_project_config()
     policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
     forbidden = set(policy["forbiddenImportsInCore"])
     max_lines = int(policy["maxCoreFileLines"])
@@ -105,7 +136,8 @@ def stage_arch_fitness() -> Tuple[bool, Dict[str, Any]]:
     checked_files: List[str] = []
     file_metrics: List[Dict[str, Any]] = []
 
-    for py_file in sorted((ROOT / "app" / "core").glob("*.py")):
+    core_dir = ROOT / cfg["coreDir"]
+    for py_file in sorted(core_dir.glob("*.py")):
         rel = str(py_file.relative_to(ROOT))
         checked_files.append(rel)
         text = py_file.read_text(encoding="utf-8")
@@ -148,7 +180,8 @@ def _run_subprocess(cmd: List[str]) -> Tuple[int, str, str, float]:
 
 
 def stage_formal() -> Tuple[bool, Dict[str, Any]]:
-    code, out, err, dt_ms = _run_subprocess([PYTHON, "specs/laws/credit_ledger_laws.py"])
+    cfg = load_project_config()
+    code, out, err, dt_ms = _run_subprocess([PYTHON, cfg["formalScript"]])
     try:
         parsed = json.loads(out)
     except Exception:
@@ -157,12 +190,14 @@ def stage_formal() -> Tuple[bool, Dict[str, Any]]:
 
 
 def stage_pbt() -> Tuple[bool, Dict[str, Any]]:
-    code, out, err, dt_ms = _run_subprocess([PYTHON, "-m", "pytest", "app/tests/test_core.py", "-q"])
+    cfg = load_project_config()
+    code, out, err, dt_ms = _run_subprocess([PYTHON, "-m", "pytest", cfg["pbtTarget"], "-q"])
     return code == 0, {"duration_ms": dt_ms, "stdout": out.strip(), "stderr": err.strip()}
 
 
 def stage_holdout() -> Tuple[bool, Dict[str, Any]]:
-    code, out, err, dt_ms = _run_subprocess([PYTHON, "holdout/scenarios.py"])
+    cfg = load_project_config()
+    code, out, err, dt_ms = _run_subprocess([PYTHON, cfg["holdoutScript"]])
     try:
         parsed = json.loads(out)
     except Exception:
@@ -171,10 +206,12 @@ def stage_holdout() -> Tuple[bool, Dict[str, Any]]:
 
 
 def run_pipeline(changed_paths: List[str] | None = None, actor: str = "agent") -> Dict[str, Any]:
+    cfg = load_project_config()
     sys.path.insert(0, str(ROOT / "mcp-server"))
     from factory_mcp_server import classify_paths  # noqa: E402
 
-    risk = classify_paths(changed_paths or ["app/shell/service.py"])
+    default_path = f"{cfg['shellDir']}/service.py"
+    risk = classify_paths(changed_paths or [default_path])
     t_start = time.perf_counter()
 
     stages = {}
@@ -225,7 +262,7 @@ def render_pretty_summary(data: Dict[str, Any]) -> str:
     mark = lambda ok: "PASS" if ok else "FAIL"
 
     lines = [
-        "=== QuotaPulse Dark Factory Harness ===",
+        "=== Software Dark Factory Harness ===",
         f"Decision : {data['decision']}  (Risk: {risk['risk_tier']}, Actor: {data.get('actor', 'agent')})",
         f"Duration : {data['total_duration_ms']} ms | Receipt: {data['receipt_sha256'][:16]}",
         "-" * 60,
@@ -276,7 +313,7 @@ def render_decision_brief(data: Dict[str, Any], spec_lint: Dict[str, Any] | None
         f"| Arch Fitness (Pure Core) | {icon(stages['arch']['passed'])} | `app/core/` I/Oゼロ・行数上限内 ({len(stages['arch'].get('checked_files', []))} files) |",
         f"| Formal Proof (Z3 SMT) | {icon(stages['formal']['passed'])} | 全整数入力で不変条件証明 ({', '.join(proved_laws) or 'FAILED'}) |",
         f"| Stateful PBT (Hypothesis) | {icon(stages['pbt']['passed'])} | ランダム操作列のステートフル不変性 ({stages['pbt'].get('duration_ms', 0)} ms) |",
-        f"| Holdout E2E + DTU Chaos | {icon(stages['holdout']['passed'])} | Satisfaction `{holdout.get('satisfaction_score', 'N/A')}` ({holdout.get('passed_count', 0)}/{holdout.get('total_scenarios', 0)}) — Stripe 429 / Slack 503 / 20並列レース |",
+        f"| Holdout E2E + DTU Chaos | {icon(stages['holdout']['passed'])} | Satisfaction `{holdout.get('satisfaction_score', 'N/A')}` ({holdout.get('passed_count', 0)}/{holdout.get('total_scenarios', 0)}) |",
         "",
         "### 🧠 2. 人間が確認・判断すべきポイント（ここだけ見る）",
         "",
@@ -303,14 +340,12 @@ def render_decision_brief(data: Dict[str, Any], spec_lint: Dict[str, Any] | None
     else:
         lines.append("- **人間判断は不要です（L0/L1）**: 全5層ハーネスが通過しており、このまま自動マージ可能です。")
 
-    # Arch headroom early warnings
     arch_warns = stages["arch"].get("warnings", [])
     if arch_warns:
         lines.append("\n### ⚠️ 3. 運営者向け早期警告（Arch Fitness 余力監視）")
         for w in arch_warns:
             lines.append(f"- `{w}`")
 
-    # Spec Pre-Flight Lint status
     if spec_lint is not None:
         lines.append(
             f"\n### 📋 Spec Pre-Flight Readiness: `{spec_lint['readiness_score']}/100` "
@@ -323,7 +358,7 @@ def render_decision_brief(data: Dict[str, Any], spec_lint: Dict[str, Any] | None
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="QuotaPulse Software Dark Factory Runner")
+    parser = argparse.ArgumentParser(description="Software Dark Factory Runner")
     parser.add_argument("--init-manifest", action="store_true", help="Generate tamper-evident holdout manifest")
     parser.add_argument("--stage", choices=["all", "boundary", "arch", "formal", "pbt", "holdout"], default="all")
     parser.add_argument("--changed", nargs="*", default=None, help="Simulated changed paths for risk/boundary evaluation")
@@ -363,7 +398,8 @@ def main() -> None:
             sys.path.insert(0, str(ROOT / "factory"))
             import spec_linter  # noqa: E402
 
-            print(render_decision_brief(res, spec_linter.lint_spec()))
+            cfg = load_project_config()
+            print(render_decision_brief(res, spec_linter.lint_spec(ROOT / cfg["specPath"])))
         else:
             print(json.dumps(res, ensure_ascii=False, indent=2))
         sys.exit(0 if res["all_harness_green"] else 1)
