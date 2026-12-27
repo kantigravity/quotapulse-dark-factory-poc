@@ -22,6 +22,7 @@ def generate_custom_project(dest: Path, app_name: str, owner: str = "your-github
 
     # 1. Create standard 6-layer directory layout
     for sub in [
+        "factory/blueprints",
         "factory/policies",
         "factory/hooks",
         "factory/runner",
@@ -42,6 +43,9 @@ def generate_custom_project(dest: Path, app_name: str, owner: str = "your-github
         "requirements-harness.txt",
         ".gitignore",
         "factory/cli.py",
+        "factory/blueprint.py",
+        "factory/reviewers.py",
+        "factory/blueprints/default-feature.yaml",
         "factory/spec_linter.py",
         "factory/project_generator.py",
         "factory/runner/factory_runner.py",

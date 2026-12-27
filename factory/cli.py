@@ -34,9 +34,11 @@ sys.path.insert(0, str(ROOT / "factory" / "runner"))
 sys.path.insert(0, str(ROOT / "factory"))
 sys.path.insert(0, str(ROOT / "mcp-server"))
 
+import blueprint  # noqa: E402
 import factory_mcp_server  # noqa: E402
 import factory_runner  # noqa: E402
 import project_generator  # noqa: E402
+import reviewers  # noqa: E402
 import spec_linter  # noqa: E402
 
 
@@ -444,10 +446,42 @@ def cmd_scaffold_feature(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_review(args: argparse.Namespace) -> int:
+    """Run all 4 parallel specialist review agents (Security / Arch / Data / Spec)."""
+    out = reviewers.run_parallel_specialist_reviews(changed_paths=args.changed or None)
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"=== Parallel Specialist Review ({out['parallel_wall_ms']} ms wall, "
+            f"{out['total_estimated_tokens']} est. tokens) ==="
+        )
+        for v in out["verdicts"]:
+            print(f"  [{v['status']:7s}] {v['specialist']:15s}: {v['summary']} ({v['duration_ms']} ms)")
+            for f in v["findings"]:
+                print(f"            -> ({f['severity']} {f['rule']}) {f['file']}:{f['line']} {f['message']}")
+    return 0 if out["passed"] else 1
+
+
+def cmd_blueprint(args: argparse.Namespace) -> int:
+    """Run full Blueprint state machine (Preflight -> Triage -> Harness -> 4 Specialists -> Gate) with Circuit Breaker."""
+    budget = blueprint.load_blueprint_budget()
+    if args.max_retries is not None:
+        budget.max_iterations = args.max_retries
+    if args.max_cost is not None:
+        budget.max_cost_usd = args.max_cost
+    res = blueprint.run_blueprint(changed_paths=args.changed or None, actor=args.actor, budget=budget)
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(blueprint.render_blueprint_pretty(res))
+    return 0 if res["all_green"] else 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="factory-ctl",
-        description="Software Dark Factory Unified CLI (Bootstrap, Operator & User UX)",
+        description="Software Dark Factory Unified CLI (Bootstrap, Blueprint, Operator & User UX)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -470,6 +504,19 @@ def main() -> None:
     p_gh.add_argument("--repo", required=True, help="GitHub repository name")
     p_gh.add_argument("--dry-run", action="store_true", help="Print actions without modifying GitHub")
     p_gh.set_defaults(func=cmd_setup_github)
+
+    p_bp = sub.add_parser("blueprint", help="[Orchestrator] Run full Blueprint pipeline with Cost/Retry Circuit Breaker & 4 Parallel Specialists")
+    p_bp.add_argument("--changed", nargs="*", default=[])
+    p_bp.add_argument("--actor", choices=["agent", "operator"], default="agent")
+    p_bp.add_argument("--max-retries", type=int, default=None)
+    p_bp.add_argument("--max-cost", type=float, default=None)
+    p_bp.add_argument("--json", action="store_true")
+    p_bp.set_defaults(func=cmd_blueprint)
+
+    p_rev = sub.add_parser("review", help="[Review] Run 4 Parallel Specialist Review Agents (Security/Arch/Data/Spec)")
+    p_rev.add_argument("--changed", nargs="*", default=[])
+    p_rev.add_argument("--json", action="store_true")
+    p_rev.set_defaults(func=cmd_review)
 
     p_doc = sub.add_parser("doctor", help="[Operator] Run full Dark Factory health & headroom diagnostics")
     p_doc.add_argument("--json", action="store_true")
