@@ -1,0 +1,231 @@
+{
+  "environment": {
+    "timestamp_utc": "2026-12-27T07:13:01+00:00",
+    "os": "Linux 6.18.65",
+    "arch": "x86_64",
+    "cpu_count": 4,
+    "python_version": "3.12.16",
+    "docker_version": "Docker version 29.10.0, build fdd4b8e",
+    "docker_image": "python:3.12-slim",
+    "token_estimation_method": "deterministic chars // 3 proxy (offline SpecContractSemanticBackend; no external LLM API calls)"
+  },
+  "isolation_overhead": {
+    "workspace_total_ms": {
+      "n": 5,
+      "median": 694.9,
+      "min": 648.7,
+      "max": 1477.7,
+      "raw": [
+        1477.7,
+        694.9,
+        648.7,
+        686.4,
+        719.0
+      ]
+    },
+    "workspace_snapshot_ms": {
+      "n": 5,
+      "median": 242.6,
+      "min": 223.7,
+      "max": 1015.9,
+      "raw": [
+        1015.9,
+        244.7,
+        223.7,
+        233.4,
+        242.6
+      ]
+    },
+    "workspace_worker_ms": {
+      "n": 5,
+      "median": 365.3,
+      "min": 342.3,
+      "max": 379.5,
+      "raw": [
+        371.4,
+        365.3,
+        342.3,
+        354.1,
+        379.5
+      ]
+    },
+    "docker_total_ms": {
+      "n": 5,
+      "median": 1640.2,
+      "min": 1417.6,
+      "max": 3460.6,
+      "raw": [
+        3460.6,
+        1417.6,
+        1640.2,
+        1646.0,
+        1417.8
+      ]
+    },
+    "docker_snapshot_ms": {
+      "n": 5,
+      "median": 265.4,
+      "min": 227.4,
+      "max": 367.7,
+      "raw": [
+        367.7,
+        231.9,
+        265.4,
+        282.4,
+        227.4
+      ]
+    },
+    "docker_worker_ms": {
+      "n": 5,
+      "median": 926.3,
+      "min": 788.1,
+      "max": 2561.8,
+      "raw": [
+        2561.8,
+        788.1,
+        954.4,
+        926.3,
+        838.1
+      ]
+    },
+    "docker_incremental_median_ms": 945.3
+  },
+  "blueprint_and_review": {
+    "blueprint_total_ms": {
+      "n": 5,
+      "median": 5243.0,
+      "min": 5096.0,
+      "max": 6443.0,
+      "raw": [
+        6443.0,
+        5096.0,
+        5243.0,
+        5119.0,
+        5347.0
+      ]
+    },
+    "layer1_4specialists_ms": {
+      "n": 5,
+      "median": 137.4,
+      "min": 128.6,
+      "max": 218.6,
+      "raw": [
+        137.4,
+        218.6,
+        128.6,
+        149.6,
+        133.0
+      ]
+    },
+    "layer1_est_tokens": 15932,
+    "hybrid_total_ms": {
+      "n": 5,
+      "median": 162.4,
+      "min": 147.6,
+      "max": 189.9,
+      "raw": [
+        181.7,
+        189.9,
+        147.6,
+        162.4,
+        159.0
+      ]
+    },
+    "layer2_semantic_ms": {
+      "n": 5,
+      "median": 6.0,
+      "min": 5.8,
+      "max": 7.8,
+      "raw": [
+        7.8,
+        7.5,
+        5.8,
+        6.0,
+        5.8
+      ]
+    },
+    "layer2_est_tokens": 4706
+  },
+  "day2_mttr": {
+    "isolation_mode": "docker",
+    "mttr_ms": {
+      "n": 3,
+      "median": 7655.3,
+      "min": 7431.3,
+      "max": 7744.5,
+      "raw": [
+        7744.5,
+        7431.3,
+        7655.3
+      ]
+    },
+    "worker_ms": {
+      "n": 3,
+      "median": 904.2,
+      "min": 881.9,
+      "max": 948.0,
+      "raw": [
+        948.0,
+        904.2,
+        881.9
+      ]
+    },
+    "outer_verify_ms": {
+      "n": 3,
+      "median": 5812.1,
+      "min": 5552.8,
+      "max": 5830.4,
+      "raw": [
+        5830.4,
+        5552.8,
+        5812.1
+      ]
+    }
+  },
+  "parallel_scaling": [
+    {
+      "n_workers": 1,
+      "isolation_mode": "docker",
+      "phase1_parallel_wall_ms": 7223.2,
+      "phase1_sequential_sum_ms": 7174.1,
+      "phase1_speedup": 0.99,
+      "phase2_serial_queue_ms": 267.8,
+      "total_ms": 7491.1,
+      "effective_total_speedup": 0.96,
+      "phase2_share_pct": 3.6
+    },
+    {
+      "n_workers": 2,
+      "isolation_mode": "docker",
+      "phase1_parallel_wall_ms": 8711.0,
+      "phase1_sequential_sum_ms": 17149.7,
+      "phase1_speedup": 1.97,
+      "phase2_serial_queue_ms": 5482.2,
+      "total_ms": 14193.6,
+      "effective_total_speedup": 1.21,
+      "phase2_share_pct": 38.6
+    },
+    {
+      "n_workers": 3,
+      "isolation_mode": "docker",
+      "phase1_parallel_wall_ms": 11104.6,
+      "phase1_sequential_sum_ms": 32324.1,
+      "phase1_speedup": 2.91,
+      "phase2_serial_queue_ms": 12474.1,
+      "total_ms": 23578.9,
+      "effective_total_speedup": 1.37,
+      "phase2_share_pct": 52.9
+    },
+    {
+      "n_workers": 5,
+      "isolation_mode": "docker",
+      "phase1_parallel_wall_ms": 20008.4,
+      "phase1_sequential_sum_ms": 97320.5,
+      "phase1_speedup": 4.86,
+      "phase2_serial_queue_ms": 22213.2,
+      "total_ms": 42221.8,
+      "effective_total_speedup": 2.3,
+      "phase2_share_pct": 52.6
+    }
+  ]
+}
