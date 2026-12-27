@@ -478,10 +478,80 @@ def cmd_blueprint(args: argparse.Namespace) -> int:
     return 0 if res["all_green"] else 1
 
 
+def cmd_sandbox_run(args: argparse.Namespace) -> int:
+    import day2  # noqa: E402
+    import sandbox  # noqa: E402
+
+    res = sandbox.run_in_sandbox(
+        args.worker_cmd,
+        mode=args.mode,
+        timeout_seconds=args.timeout,
+        apply_on_pass=args.apply,
+        verify_outer=not args.skip_verify,
+    )
+    if not args.no_telemetry:
+        outer_bp = ((res.get("outer_verification") or {}).get("blueprint")) or {}
+        spec_rev = outer_bp.get("specialist_review") or {}
+        cb = outer_bp.get("circuit_breaker") or {}
+        day2.record_run_telemetry(
+            {
+                "run_type": "sandbox",
+                "decision": res["decision"],
+                "risk_tier": (outer_bp.get("risk_assessment") or {}).get("risk_tier", "UNKNOWN"),
+                "all_green": res["all_green"],
+                "isolation_mode": res["isolation_mode"],
+                "duration_ms": res["timings_ms"]["total_ms"],
+                "tokens_used": int(cb.get("tokens_used", 0)),
+                "estimated_cost_usd": float(cb.get("estimated_cost_usd", 0.0)),
+                "circuit_breaker_tripped": bool(cb.get("tripped", False)),
+                "specialist_blocked_by": list(spec_rev.get("blocked_by") or []),
+                "specialist_warned_by": list(spec_rev.get("warned_by") or []),
+                "receipt_sha256": res["sandbox_receipt_sha256"][:16],
+            }
+        )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(sandbox.render_sandbox_pretty(res))
+    return 0 if res["all_green"] else 1
+
+
+def cmd_day2_heal(args: argparse.Namespace) -> int:
+    import day2  # noqa: E402
+
+    raw = json.loads(Path(args.incident).read_text(encoding="utf-8"))
+    incident = day2.IncidentSignal(**raw)
+    res = day2.run_day2_loop(
+        incident,
+        args.worker_cmd,
+        mode=args.mode,
+        timeout_seconds=args.timeout,
+        apply_on_pass=args.apply,
+        ledger_path=None if args.no_telemetry else day2.DEFAULT_LEDGER_PATH,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(day2.render_day2_brief(res))
+    return 0 if res["all_green"] else 1
+
+
+def cmd_telemetry(args: argparse.Namespace) -> int:
+    import day2  # noqa: E402
+
+    ledger = Path(args.ledger) if args.ledger else day2.DEFAULT_LEDGER_PATH
+    summary = day2.summarize_telemetry(ledger)
+    if args.json:
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+    else:
+        print(day2.render_telemetry_pretty(summary))
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="factory-ctl",
-        description="Software Dark Factory Unified CLI (Bootstrap, Blueprint, Operator & User UX)",
+        description="Software Dark Factory Unified CLI (Bootstrap, Blueprint, Sandbox, Day-2, Operator & User UX)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -517,6 +587,31 @@ def main() -> None:
     p_rev.add_argument("--changed", nargs="*", default=[])
     p_rev.add_argument("--json", action="store_true")
     p_rev.set_defaults(func=cmd_review)
+
+    p_sb = sub.add_parser("sandbox-run", help="[Isolation] Run an untrusted worker in a Holdout-stripped Docker/workspace sandbox & verify patch externally")
+    p_sb.add_argument("--cmd", dest="worker_cmd", required=True, help="Shell command for the worker to execute inside the sandbox")
+    p_sb.add_argument("--mode", choices=["auto", "docker", "workspace"], default="auto")
+    p_sb.add_argument("--timeout", type=int, default=60)
+    p_sb.add_argument("--apply", action="store_true", help="Apply verified patch to host repository ONLY if all outer gates pass")
+    p_sb.add_argument("--skip-verify", action="store_true", help="Skip outer Blueprint verification (patch firewall still runs)")
+    p_sb.add_argument("--no-telemetry", action="store_true")
+    p_sb.add_argument("--json", action="store_true")
+    p_sb.set_defaults(func=cmd_sandbox_run)
+
+    p_d2 = sub.add_parser("day2-heal", help="[Day-2] Run closed-loop incident reproduction -> L3 Holdout proposal -> isolated sandbox heal -> outer gate")
+    p_d2.add_argument("--incident", required=True, help="Path to IncidentSignal JSON file")
+    p_d2.add_argument("--cmd", dest="worker_cmd", required=True, help="Healing worker command executed inside physical sandbox")
+    p_d2.add_argument("--mode", choices=["auto", "docker", "workspace"], default="auto")
+    p_d2.add_argument("--timeout", type=int, default=60)
+    p_d2.add_argument("--apply", action="store_true")
+    p_d2.add_argument("--no-telemetry", action="store_true")
+    p_d2.add_argument("--json", action="store_true")
+    p_d2.set_defaults(func=cmd_day2_heal)
+
+    p_tel = sub.add_parser("telemetry", help="[Operator] Show aggregated KPIs from Factory Run Ledger (.factory-runs/history.jsonl)")
+    p_tel.add_argument("--ledger", default=None)
+    p_tel.add_argument("--json", action="store_true")
+    p_tel.set_defaults(func=cmd_telemetry)
 
     p_doc = sub.add_parser("doctor", help="[Operator] Run full Dark Factory health & headroom diagnostics")
     p_doc.add_argument("--json", action="store_true")
