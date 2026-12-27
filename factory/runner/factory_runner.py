@@ -182,6 +182,7 @@ def main() -> None:
     parser.add_argument("--init-manifest", action="store_true", help="Generate tamper-evident holdout manifest")
     parser.add_argument("--stage", choices=["all", "boundary", "arch", "formal", "pbt", "holdout"], default="all")
     parser.add_argument("--changed", nargs="*", default=None, help="Simulated changed paths for risk/boundary evaluation")
+    parser.add_argument("--trace", default=None, help="Optional JSONL path to append convergence loop telemetry")
     args = parser.parse_args()
 
     if args.init_manifest:
@@ -191,6 +192,22 @@ def main() -> None:
 
     if args.stage == "all":
         res = run_pipeline(args.changed)
+        if args.trace:
+            trace_path = Path(args.trace)
+            trace_path.parent.mkdir(parents=True, exist_ok=True)
+            entry = {
+                "timestamp": round(time.time(), 3),
+                "decision": res["decision"],
+                "all_harness_green": res["all_harness_green"],
+                "total_duration_ms": res["total_duration_ms"],
+                "risk_tier": res["risk_assessment"]["risk_tier"],
+                "stage_passed": {k: v["passed"] for k, v in res["stages"].items()},
+                "failed_stages": [k for k, v in res["stages"].items() if not v["passed"]],
+                "satisfaction_score": res["stages"]["holdout"].get("result", {}).get("satisfaction_score"),
+                "receipt_sha256": res["receipt_sha256"],
+            }
+            with trace_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
         print(json.dumps(res, ensure_ascii=False, indent=2))
         sys.exit(0 if res["all_harness_green"] else 1)
 
