@@ -118,32 +118,70 @@ def loc(paths: List[Path]) -> int:
     return sum(len(p.read_text(encoding="utf-8").splitlines()) for p in paths)
 
 
-def main() -> None:
-    # 1. Clean baseline measurements (warm Rust incremental build first so compile latency is fair)
-    run_cmd(["cargo", "test", "--quiet"], RUST_DIR)
+def _has_cmd(name: str) -> bool:
+    import shutil
 
-    baseline = {
+    return shutil.which(name) is not None
+
+
+def _ensure_ts_deps() -> bool:
+    if (TS_DIR / "node_modules" / ".bin" / "tsc").exists():
+        return True
+    if not _has_cmd("npm"):
+        return False
+    code, _, _ = run_cmd(["npm", "ci", "--no-audit", "--no-fund"], TS_DIR)
+    return code == 0 and (TS_DIR / "node_modules" / ".bin" / "tsc").exists()
+
+
+def main() -> None:
+    has_ts = _ensure_ts_deps()
+    has_rust = _has_cmd("cargo")
+    has_bend = Path(BEND_BIN).exists() or _has_cmd("bend")
+    bend_exe = BEND_BIN if Path(BEND_BIN).exists() else "bend"
+
+    if has_rust:
+        run_cmd(["cargo", "test", "--quiet"], RUST_DIR)
+
+    baseline: Dict[str, Any] = {
         "python_z3": {
             **check_python(),
             "core_loc": loc([ROOT / "app/core/types.py", ROOT / "app/core/ledger.py", ROOT / "app/core/billing.py"]),
             "verification_loc": loc([ROOT / "specs/laws/credit_ledger_laws.py", ROOT / "app/tests/test_core.py"]),
         },
-        "typescript_zod_fc": {
-            **check_ts(),
-            "core_loc": loc([TS_DIR / "src/ledger.ts"]),
-            "verification_loc": loc([TS_DIR / "src/verify.ts"]),
-        },
-        "rust_typestate": {
-            **check_rust(),
-            "core_loc": 295,  # src/lib.rs non-test lines
-            "verification_loc": loc([RUST_DIR / "src/lib.rs"]) - 295,
-        },
-        "bend2_laws": {
-            **check_bend2(),
-            "core_loc": loc([BEND_DIR / "Ledger.bend"]),
-            "verification_loc": loc([BEND_DIR / "LAWS.bend", BEND_DIR / "PROOF.bend"]),
-        },
+        "typescript_zod_fc": (
+            {
+                **check_ts(),
+                "core_loc": loc([TS_DIR / "src/ledger.ts"]),
+                "verification_loc": loc([TS_DIR / "src/verify.ts"]),
+            }
+            if has_ts
+            else {"skipped": True, "reason": "Node.js/npm not available (run `npm ci` in benchmarks/ts-zod-fastcheck)"}
+        ),
+        "rust_typestate": (
+            {
+                **check_rust(),
+                "core_loc": 295,
+                "verification_loc": loc([RUST_DIR / "src/lib.rs"]) - 295,
+            }
+            if has_rust
+            else {"skipped": True, "reason": "Rust/cargo not installed (https://rustup.rs)"}
+        ),
+        "bend2_laws": (
+            {
+                **check_bend2(),
+                "core_loc": loc([BEND_DIR / "Ledger.bend"]),
+                "verification_loc": loc([BEND_DIR / "LAWS.bend", BEND_DIR / "PROOF.bend"]),
+            }
+            if has_bend
+            else {"skipped": True, "reason": "Bend 2 not installed (curl -fsSL https://bend-lang.com/install.sh | sh)"}
+        ),
     }
+    _ = bend_exe
+
+    if not (has_ts and has_rust and has_bend):
+        out = ROOT / "benchmarks" / "polyglot_results.json"
+        print(json.dumps({"baseline": baseline, "note": "Install missing optional toolchains to run full 4-language fault-injection matrix."}, ensure_ascii=False, indent=2))
+        return
 
     mutations: Dict[str, Dict[str, Any]] = {}
 

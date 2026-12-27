@@ -1,20 +1,29 @@
 """Unified Dark Factory CLI (`factory-ctl`) for Factory Operators & Factory Users.
 
+Bootstrap & Reproducibility commands:
+  - init             : 1-command clean-room setup (venv, Z3/Hypothesis, git pre-commit hook, doctor)
+  - verify-all       : 1-command end-to-end verification (doctor + lint-spec + 5-stage harness + 7-experiment audit)
+  - new-project      : Scaffold a standalone Dark Factory + custom starter verification project anywhere
+  - setup-github     : Configure CODEOWNERS, 5 risk/operator labels, and main branch protection for any fork/repo
+
 Operator commands:
   - doctor           : Full factory health check (venv, Z3, hooks, manifest, MCP boundary, Arch headroom, Harness Tax)
   - seal             : Re-seal tamper-evident SHA-256 manifest with diff summary (Operator L3 workflow)
   - scaffold-feature : Print a 4-layer Dark Factory checklist for adding a new SaaS requirement safely
 
-User (Product Engineer / Tech Lead / PM) commands:
-  - lint-spec        : Pre-flight check on specs/quota-pulse-spec.md BEFORE burning agent tokens
+User commands:
+  - lint-spec        : Pre-flight check on NLSpec BEFORE burning agent tokens
   - triage           : Preview Risk Tier (L0-L3) and Stop Gate requirement for planned file edits
-  - run              : Run 5-stage Dark Factory harness with human-friendly `--format pretty|brief|json`
-  - brief            : Generate a 1-screen Human Stop Gate Decision Brief (what's proved vs what needs human judgment)
+  - run              : Run 5-stage Dark Factory harness with `--format pretty|brief|json`
+  - brief            : Generate a 1-screen Human Stop Gate Decision Brief
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +36,7 @@ sys.path.insert(0, str(ROOT / "mcp-server"))
 
 import factory_mcp_server  # noqa: E402
 import factory_runner  # noqa: E402
+import project_generator  # noqa: E402
 import spec_linter  # noqa: E402
 
 
@@ -36,33 +46,75 @@ def _fmt_status(ok: bool, warn: bool = False) -> str:
     return "[WARN]" if warn else "[PASS]"
 
 
-def cmd_doctor(_args: argparse.Namespace) -> int:
+def _default_spec_path() -> Path:
+    cfg = factory_runner.load_project_config()
+    return ROOT / cfg["specPath"]
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    """Reproducibility UX: 1-command clean-room bootstrap after `git clone` or `new-project`."""
+    print("=== Dark Factory Clean-Room Bootstrap (`factory-ctl init`) ===")
+    venv_dir = ROOT / ".venv"
+    venv_py = venv_dir / "bin" / "python3"
+    venv_pip = venv_dir / "bin" / "pip"
+    req_file = ROOT / "requirements-harness.txt"
+
+    # 1. Create Python venv if missing
+    if not venv_py.exists():
+        print(f"[1/4] Creating virtual environment at {venv_dir} ...")
+        subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
+    else:
+        print(f"[1/4] Virtual environment already exists at {venv_dir}")
+
+    # 2. Install pinned harness dependencies (Z3, Hypothesis, PyYAML, pytest)
+    if not args.skip_pip:
+        print(f"[2/4] Installing harness dependencies from {req_file.name} ...")
+        subprocess.run([str(venv_pip), "install", "-q", "-r", str(req_file)], check=True)
+    else:
+        print("[2/4] Skipping pip install (--skip-pip)")
+
+    # 3. Install Git pre-commit boundary hook (if inside a git repo)
+    git_hooks_dir = ROOT / ".git" / "hooks"
+    hook_src = ROOT / "factory" / "hooks" / "pre-commit-gate.sh"
+    if git_hooks_dir.is_dir():
+        hook_dst = git_hooks_dir / "pre-commit"
+        shutil.copy2(hook_src, hook_dst)
+        hook_dst.chmod(hook_dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        print(f"[3/4] Installed executable pre-commit hook at {hook_dst}")
+    else:
+        print("[3/4] Note: `.git/` not found yet — run `git init -b main && ./factory-ctl init` to enable pre-commit hook.")
+
+    # 4. Run doctor via the freshly created venv Python
+    print("[4/4] Running Factory Doctor health verification ...\n")
+    proc = subprocess.run([str(venv_py), str(ROOT / "factory" / "cli.py"), "doctor"], cwd=str(ROOT))
+    return proc.returncode
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
     """Operator UX: 1-command factory health & headroom diagnostic."""
+    cfg = factory_runner.load_project_config()
     checks: List[Dict[str, Any]] = []
     overall_ok = True
 
-    # 1. Toolchain & venv
     venv_py = ROOT / ".venv" / "bin" / "python3"
     checks.append(
         {
             "check": "Python venv & verification stack",
             "ok": venv_py.exists(),
-            "detail": str(venv_py) if venv_py.exists() else "Missing .venv — run setup",
+            "detail": str(venv_py) if venv_py.exists() else "Missing .venv — run `./factory-ctl init`",
         }
     )
 
-    # 2. Git pre-commit hook installed
     hook_path = ROOT / ".git" / "hooks" / "pre-commit"
     hook_ok = hook_path.exists() and bool(hook_path.stat().st_mode & 0o111)
     checks.append(
         {
             "check": "Git pre-commit boundary hook",
             "ok": hook_ok,
-            "detail": "Installed & executable" if hook_ok else "Missing .git/hooks/pre-commit",
+            "detail": "Installed & executable" if hook_ok else "Missing .git/hooks/pre-commit — run `./factory-ctl init`",
         }
     )
 
-    # 3. Holdout tamper manifest integrity
     b_ok, b_detail = factory_runner.stage_boundary(changed_paths=None)
     checks.append(
         {
@@ -72,7 +124,6 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         }
     )
 
-    # 4. Architecture Fitness & Early-Warning Headroom
     a_ok, a_detail = factory_runner.stage_arch_fitness()
     arch_warns = a_detail.get("warnings", [])
     checks.append(
@@ -89,7 +140,6 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         }
     )
 
-    # 5. Live MCP Server least-privilege self-test
     mcp_resp = factory_mcp_server.handle_rpc(
         {
             "jsonrpc": "2.0",
@@ -107,8 +157,7 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         }
     )
 
-    # 6. Spec Pre-Flight readiness
-    lint = spec_linter.lint_spec()
+    lint = spec_linter.lint_spec(_default_spec_path())
     checks.append(
         {
             "check": "NLSpec Pre-Flight readiness",
@@ -121,11 +170,10 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         }
     )
 
-    # 7. Harness Tax ratio snapshot
     prod_loc = sum(
         len(p.read_text(encoding="utf-8").splitlines())
-        for sub in ("core", "shell")
-        for p in (ROOT / "app" / sub).glob("*.py")
+        for d in (cfg["coreDir"], cfg["shellDir"])
+        for p in (ROOT / d).glob("*.py")
     )
     harness_loc = sum(
         len(p.read_text(encoding="utf-8").splitlines())
@@ -149,21 +197,144 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         }
     )
 
-    print("=== QuotaPulse Dark Factory Doctor (Operator Health Check) ===")
+    print("=== Software Dark Factory Doctor (Operator Health Check) ===")
     for item in checks:
         if not item["ok"]:
             overall_ok = False
         badge = _fmt_status(item["ok"], item.get("warn", False))
         print(f"  {badge} {item['check']}: {item['detail']}")
 
-    if _args.json:
+    if args.json:
         print(json.dumps({"healthy": overall_ok, "checks": checks}, ensure_ascii=False, indent=2))
     return 0 if overall_ok else 1
 
 
+def cmd_verify_all(args: argparse.Namespace) -> int:
+    """Third-party reproducibility: run doctor + lint-spec + 5-stage harness + 7-experiment audit."""
+    print("=== 1/4 Factory Doctor ===")
+    if cmd_doctor(argparse.Namespace(json=False)) != 0:
+        print("Doctor failed. Run `./factory-ctl init` first.")
+        return 1
+
+    print("\n=== 2/4 Spec Pre-Flight Linter ===")
+    lint_rc = cmd_lint_spec(argparse.Namespace(spec=None, json=False))
+    if lint_rc != 0:
+        print("Spec Pre-Flight reported unresolved blockers.")
+        return 1
+
+    print("\n=== 3/4 5-Stage Dark Factory Harness ===")
+    res = factory_runner.run_pipeline(changed_paths=None, actor="agent")
+    print(factory_runner.render_pretty_summary(res))
+    if not res["all_harness_green"]:
+        return 1
+
+    exp_script = ROOT / "experiments" / "run_experiments.py"
+    if exp_script.exists() and not args.skip_experiments:
+        print("\n=== 4/4 7-Experiment Fault-Injection Audit (E1-E7) ===")
+        proc = subprocess.run([factory_runner.PYTHON, str(exp_script)], cwd=str(ROOT), capture_output=True, text=True)
+        if proc.returncode != 0:
+            print(proc.stdout)
+            print(proc.stderr)
+            return proc.returncode
+        data = json.loads((ROOT / "experiments" / "results.json").read_text(encoding="utf-8"))
+        for exp in data["experiments"]:
+            print(
+                f"  - {exp['id']}: {exp['factory_decision']} "
+                f"(Regime A={exp['regime_comparison']['A_basic_ai_unit_only']}, "
+                f"L5={exp['regime_comparison']['B_pure_dark_factory_L5']}, "
+                f"L4.5={exp['regime_comparison']['C_governed_dark_factory_L4_5']})"
+            )
+    else:
+        print("\n=== 4/4 Experiments skipped (no experiments/run_experiments.py or --skip-experiments) ===")
+
+    print("\nALL REPRODUCIBILITY VERIFICATION CHECKS PASSED!")
+    return 0
+
+
+def cmd_new_project(args: argparse.Namespace) -> int:
+    """Scaffold a standalone Dark Factory + custom starter verification project."""
+    dest = Path(args.dest)
+    info = project_generator.generate_custom_project(dest=dest, app_name=args.name, owner=args.owner)
+    print(f"=== Generated Standalone Dark Factory Project: {info['app_name']} ===")
+    print(f"  Location : {info['project_dir']}")
+    print(f"  Owner    : @{info['owner']}")
+    print("\nNext steps to boot & verify your new factory:")
+    print(f"  cd {info['project_dir']}")
+    print("  git init -b main")
+    print("  ./factory-ctl init")
+    print("  ./factory-ctl run --format pretty")
+    return 0
+
+
+def cmd_setup_github(args: argparse.Namespace) -> int:
+    """Configure CODEOWNERS, 5 risk/operator labels, and main branch protection for user's own repo."""
+    owner = args.owner
+    repo = args.repo
+    full_repo = f"{owner}/{repo}"
+    cfg = factory_runner.load_project_config()
+
+    codeowners_content = f"""# Software Dark Factory — CODEOWNERS (Generated by `./factory-ctl setup-github`)
+/holdout/           @{owner}
+/specs/laws/        @{owner}
+/factory/policies/  @{owner}
+/factory/hooks/     @{owner}
+/.github/           @{owner}
+
+/{cfg['coreDir']}/  @{owner}
+/{cfg['specPath']}  @{owner}
+"""
+    labels = [
+        ("risk:L0-auto-dark", "0e8a16", "L0 Trivial/Safe - Pure Dark Auto-Merge Eligible"),
+        ("risk:L1-standard-dark", "1d76db", "L1 Standard Feature - Dark Factory Async Summary"),
+        ("risk:L2-human-stop-gate", "fbca04", "L2 High-Risk Domain/Spec - Human Stop Gate Required"),
+        ("risk:L3-boundary-blocked", "b60205", "L3 Agent-Immutable Boundary - Blocked by Harness"),
+        ("operator:harness-change", "d93f0b", "Audited Platform Operator L3 harness/laws/holdout maintenance PR"),
+    ]
+    protection_payload = {
+        "required_status_checks": {"strict": True, "contexts": ["5-Stage Harness & Risk Gate"]},
+        "enforce_admins": False,
+        "required_pull_request_reviews": {
+            "dismiss_stale_reviews": True,
+            "require_code_owner_reviews": True,
+            "required_approving_review_count": 1,
+        },
+        "restrictions": None,
+        "allow_force_pushes": False,
+        "allow_deletions": False,
+    }
+
+    if args.dry_run:
+        print(f"=== Dry-Run GitHub Forge Setup for {full_repo} ===")
+        print("\n[1] Would write .github/CODEOWNERS:")
+        print(codeowners_content)
+        print("[2] Would create 5 labels via `gh label create`:")
+        for name, color, desc in labels:
+            print(f"  gh label create {name!r} -R {full_repo} --color {color} --description {desc!r} --force")
+        print("\n[3] Would apply `main` branch protection via `gh api`:")
+        print(json.dumps(protection_payload, indent=2))
+        return 0
+
+    (ROOT / ".github" / "CODEOWNERS").write_text(codeowners_content, encoding="utf-8")
+    print(f"[1/3] Updated .github/CODEOWNERS for @{owner}")
+    for name, color, desc in labels:
+        subprocess.run(
+            ["gh", "label", "create", name, "-R", full_repo, "--color", color, "--description", desc, "--force"],
+            check=True,
+        )
+    print(f"[2/3] Created/updated 5 labels on {full_repo}")
+    subprocess.run(
+        ["gh", "api", "-X", "PUT", f"repos/{full_repo}/branches/main/protection", "--input", "-"],
+        input=json.dumps(protection_payload),
+        text=True,
+        check=True,
+    )
+    print(f"[3/3] Configured `main` branch protection on {full_repo}")
+    return 0
+
+
 def cmd_lint_spec(args: argparse.Namespace) -> int:
     """User UX: Pre-Flight check before launching coding agents."""
-    path = Path(args.spec) if args.spec else spec_linter.DEFAULT_SPEC
+    path = Path(args.spec) if args.spec else _default_spec_path()
     res = spec_linter.lint_spec(path)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -208,14 +379,11 @@ def cmd_triage(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     """Unified run wrapper with pretty / brief / json output and --actor support."""
-    res = factory_runner.run_pipeline(
-        changed_paths=args.changed or None,
-        actor=args.actor,
-    )
+    res = factory_runner.run_pipeline(changed_paths=args.changed or None, actor=args.actor)
     if args.format == "json":
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.format == "brief":
-        lint = spec_linter.lint_spec()
+        lint = spec_linter.lint_spec(_default_spec_path())
         print(factory_runner.render_decision_brief(res, lint))
     else:
         print(factory_runner.render_pretty_summary(res))
@@ -225,7 +393,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_brief(args: argparse.Namespace) -> int:
     """User UX: 1-screen Human Stop Gate Decision Brief."""
     res = factory_runner.run_pipeline(changed_paths=args.changed or None, actor=args.actor)
-    lint = spec_linter.lint_spec()
+    lint = spec_linter.lint_spec(_default_spec_path())
     print(factory_runner.render_decision_brief(res, lint))
     return 0 if res["all_harness_green"] else 1
 
@@ -252,20 +420,21 @@ def cmd_seal(args: argparse.Namespace) -> int:
 def cmd_scaffold_feature(args: argparse.Namespace) -> int:
     """Operator UX: Generate 4-layer Dark Factory checklist for a new SaaS feature."""
     slug = args.name.strip().lower().replace(" ", "-")
+    cfg = factory_runner.load_project_config()
     print(
         f"""=== Dark Factory Feature Checklist: `{slug}` ===
 
-1. [User / PM — Spec First] `specs/quota-pulse-spec.md`
+1. [User / PM — Spec First] `{cfg['specPath']}`
    - 機能要件・公開関数シグネチャ・例外型・`idempotency_key` 規約を明記
    - 課金/丸め規則/タイムゾーン境界の曖昧性をゼロ化 (`./factory-ctl lint-spec` で100点確認)
    - **重要**: 既存APIとのクロス整合性（Cross-API Invariant）を必ず1項目書く
 
-2. [Operator — Formal Laws (L3)] `specs/laws/credit_ledger_laws.py`
+2. [Operator — Formal Laws (L3)] `{cfg['formalScript']}`
    - 新不変条件 `LAW-N` のZ3帰納証明 + 実装適合性チェックを追加
 
-3. [Operator — Hidden Holdout & DTU (L3)] `holdout/scenarios.py`
-   - 正常系 + 外部DTU障害（429/503/重複Webhook）+ 並列レース + クロスAPI整合性シナリオを追加
-   - `./factory-ctl seal` で SHA-256 マニフェストを更新し、**L3ハーネスPRとして先行マージ**
+3. [Operator — Hidden Holdout & DTU (L3)] `{cfg['holdoutScript']}`
+   - 正常系 + 外部DTU障害 + 並列レース + クロスAPI整合性シナリオを追加
+   - `./factory-ctl seal` で SHA-256 マニフェストを更新し、**`operator:harness-change` 付きL3ハーネスPRとして先行マージ**
 
 4. [Autonomous Worker — Implementation (L1/L2)] `app/**`
    - エージェントには `specs/` と `app/` のみ公開し、`./factory-ctl run --format pretty` がグリーンになるまで自律収束させる
@@ -278,9 +447,29 @@ def cmd_scaffold_feature(args: argparse.Namespace) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="factory-ctl",
-        description="QuotaPulse Software Dark Factory Unified CLI (Operator & User UX)",
+        description="Software Dark Factory Unified CLI (Bootstrap, Operator & User UX)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_init = sub.add_parser("init", help="[Bootstrap] Clean-room setup: venv, Z3/Hypothesis, git pre-commit hook, doctor")
+    p_init.add_argument("--skip-pip", action="store_true")
+    p_init.set_defaults(func=cmd_init)
+
+    p_ver = sub.add_parser("verify-all", help="[Bootstrap] Run full third-party verification suite (doctor + lint + harness + experiments)")
+    p_ver.add_argument("--skip-experiments", action="store_true")
+    p_ver.set_defaults(func=cmd_verify_all)
+
+    p_new = sub.add_parser("new-project", help="[Bootstrap] Scaffold a standalone Dark Factory + custom verification project")
+    p_new.add_argument("dest", help="Destination directory path")
+    p_new.add_argument("--name", required=True, help="Target verification SaaS/project name")
+    p_new.add_argument("--owner", default=os.environ.get("USER", "your-github-handle"), help="GitHub handle for CODEOWNERS")
+    p_new.set_defaults(func=cmd_new_project)
+
+    p_gh = sub.add_parser("setup-github", help="[Operator] Configure CODEOWNERS, 5 labels, and main branch protection on GitHub")
+    p_gh.add_argument("--owner", required=True, help="GitHub owner/user or org")
+    p_gh.add_argument("--repo", required=True, help="GitHub repository name")
+    p_gh.add_argument("--dry-run", action="store_true", help="Print actions without modifying GitHub")
+    p_gh.set_defaults(func=cmd_setup_github)
 
     p_doc = sub.add_parser("doctor", help="[Operator] Run full Dark Factory health & headroom diagnostics")
     p_doc.add_argument("--json", action="store_true")
