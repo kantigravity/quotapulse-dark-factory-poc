@@ -1,0 +1,35 @@
+{
+  "policyVersion": "1.0",
+  "description": "Deterministic write-boundary and tamper-protection policy for coding agents (Plugin/Hook layer)",
+  "agentWritablePrefixes": [
+    "app/"
+  ],
+  "agentForbiddenWritePrefixes": [
+    "holdout/",
+    "specs/laws/",
+    "factory/policies/",
+    "factory/hooks/"
+  ],
+  "forbiddenImportsInCore": [
+    "sqlite3",
+    "urllib",
+    "http",
+    "requests",
+    "httpx",
+    "socket",
+    "subprocess",
+    "os",
+    "sys",
+    "pathlib",
+    "random",
+    "time"
+  ],
+  "requireHumanStopGateForPaths": [
+    "app/core/",
+    "specs/quota-pulse-spec.md",
+    "specs/laws/",
+    "holdout/",
+    "factory/"
+  ],
+  "maxCoreFileLines": 400
+}

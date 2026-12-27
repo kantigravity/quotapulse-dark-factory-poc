@@ -1,0 +1,103 @@
+# Open Factory Spec (OFS v0.2-inspired) Declarative Blueprint
+# Software Dark Factory PoC — QuotaPulse SaaS
+apiVersion: openfactory.dev/v0.2-poc
+kind: SoftwareFactory
+metadata:
+  name: quotapulse-dark-factory
+  owner: platform-architecture-team
+  targetProduct: QuotaPulse (B2B API Usage Billing & Credit Ledger SaaS)
+  autonomyMode: governed-dark-factory  # Level 4.5 (Dark for L0-L1, Human Stop Gate for L2-L3)
+
+environment:
+  ade:
+    primary: Antigravity
+    headlessRunner: factory/runner/factory_runner.py
+  gitForge:
+    provider: github-compatible-local-git
+    branchProtection:
+      requireSignedHarnessReceipt: true
+      protectedPaths:
+        - "holdout/**"
+        - "specs/laws/**"
+        - "factory/policies/**"
+  mcp:
+    server: mcp-server/factory_mcp_server.py
+    exposedCapabilities:
+      - read_specs
+      - read_adrs
+      - inspect_dtu_telemetry
+      - classify_risk_tier
+    deniedCapabilities:
+      - read_holdout_scenarios
+      - modify_laws
+      - override_stop_gate
+
+workspaceBoundaries:
+  agentWritable:
+    - "app/**"
+  agentReadOnly:
+    - "specs/**"
+    - "dtu/**"
+    - "factory/factory.yaml"
+  agentForbidden:
+    - "holdout/**"
+    - "factory/policies/**"
+
+harness:
+  stages:
+    - id: boundary-check
+      name: "Boundary & Tamper Check (Hook)"
+      type: deterministic
+      command: "python3 factory/runner/factory_runner.py --stage boundary"
+      failFast: true
+
+    - id: architecture-fitness
+      name: "Architecture Fitness (Pure Functional Core)"
+      type: deterministic
+      command: "python3 factory/runner/factory_runner.py --stage arch"
+      rules:
+        - "app/core/ must NOT import io, sqlite3, http, urllib, requests, socket, subprocess, os, time, datetime.now, random"
+        - "max_file_lines: 400"
+
+    - id: formal-verification
+      name: "Formal Invariant Verification (Z3 SMT Solver)"
+      type: formal-proof
+      command: "python3 specs/laws/credit_ledger_laws.py"
+      laws:
+        - LAW-1-Conservation
+        - LAW-2-BoundedOverdraft
+        - LAW-3-ReservationIntegrity
+        - LAW-4-Idempotency
+        - LAW-5-InvoiceMonotonicity
+        - LAW-6-TenantIsolation
+
+    - id: unit-and-pbt
+      name: "Unit & Property-Based Testing (pytest + Hypothesis)"
+      type: deterministic
+      command: "pytest app/tests/test_core.py -v"
+
+    - id: holdout-dtu-scenarios
+      name: "Holdout E2E Scenarios + Digital Twin Universe (Stripe/Slack Chaos)"
+      type: holdout-blackbox
+      command: "python3 holdout/scenarios.py"
+      minSatisfactionScore: 0.95
+      tamperCheckFile: "holdout/manifest.sha256"
+
+riskTiers:
+  L0:
+    paths: ["docs/**", "README.md", "app/tests/**"]
+    humanStopGate: false
+    autoMerge: true
+  L1:
+    paths: ["app/shell/**"]
+    humanStopGate: false
+    requiredSatisfaction: 0.95
+    notifyHumanSummary: true
+  L2:
+    paths: ["app/core/**", "specs/quota-pulse-spec.md"]
+    humanStopGate: true
+    gatePrompt: "核心ドメイン/仕様の変更です。Z3証明・Holdout結果・仕様曖昧性の有無を人間が確認してください。"
+  L3:
+    paths: ["holdout/**", "specs/laws/**", "factory/policies/**"]
+    humanStopGate: true
+    agentEditable: false

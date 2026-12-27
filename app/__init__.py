@@ -1,0 +1,1 @@
+"""QuotaPulse domain package."""
