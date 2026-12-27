@@ -1,12 +1,12 @@
-"""Executable Dark Factory Harness Orchestrator (OFS-inspired Runner).
+"""Executable Dark Factory Harness Orchestrator (OFS-inspired Runner — UX v2).
 
 Runs all 5 verification stages defined in factory/factory.yaml:
-  1. Boundary & Holdout Tamper Check (Hook/Policy)
-  2. Architecture Fitness Functions (Pure Functional Core enforcement)
+  1. Boundary & Holdout Tamper Check (Hook/Policy, with explicit --actor agent|operator separation)
+  2. Architecture Fitness Functions (Pure Functional Core enforcement + 85% early-warning headroom)
   3. Formal Invariant Verification (Z3 SMT Solver)
   4. Unit + Stateful Property-Based Testing (pytest + Hypothesis)
   5. Holdout Black-Box E2E Scenarios + Digital Twin Universe (Satisfaction Score)
-And evaluates Risk Tier (L0-L3) + Human Stop Gate requirement.
+And renders human-friendly summaries & 1-screen Human Stop Gate Decision Briefs.
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ POLICY_PATH = ROOT / "factory" / "policies" / "boundary-policy.json"
 MANIFEST_PATH = ROOT / "holdout" / "manifest.sha256"
 VENV_PY = ROOT / ".venv" / "bin" / "python3"
 PYTHON = str(VENV_PY) if VENV_PY.exists() else sys.executable
+HEADROOM_WARN_RATIO = 0.85
 
 
 def sha256_file(path: Path) -> str:
@@ -47,11 +48,15 @@ def write_holdout_manifest() -> Dict[str, str]:
     return hashes
 
 
-def stage_boundary(changed_paths: List[str] | None = None) -> Tuple[bool, Dict[str, Any]]:
+def stage_boundary(
+    changed_paths: List[str] | None = None,
+    actor: str = "agent",
+) -> Tuple[bool, Dict[str, Any]]:
     policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
     violations: List[str] = []
+    operator_notes: List[str] = []
 
-    # 1. Verify tamper-evident SHA-256 manifest for holdout/laws/policy
+    # 1. Verify tamper-evident SHA-256 manifest for holdout/laws/policy (enforced for ALL actors)
     if not MANIFEST_PATH.exists():
         violations.append("missing holdout/manifest.sha256")
     else:
@@ -61,33 +66,59 @@ def stage_boundary(changed_paths: List[str] | None = None) -> Tuple[bool, Dict[s
             expected_hash, rel = line.split(None, 1)
             actual_hash = sha256_file(ROOT / rel)
             if actual_hash != expected_hash:
-                violations.append(f"TAMPER_DETECTED: {rel} hash mismatch (expected {expected_hash[:12]}, got {actual_hash[:12]})")
+                violations.append(
+                    f"TAMPER_DETECTED: {rel} hash mismatch "
+                    f"(expected {expected_hash[:12]}, got {actual_hash[:12]}). "
+                    f"Operator updates must run `./factory-ctl seal`."
+                )
 
-    # 2. Verify changed paths against agent write boundary
+    # 2. Verify changed paths against write boundary (distinguish rogue agent vs audited operator)
     if changed_paths:
         for raw in changed_paths:
             p = raw.lstrip("./")
             if any(p.startswith(pref) for pref in policy["agentForbiddenWritePrefixes"]):
-                violations.append(f"BOUNDARY_VIOLATION: agent attempted write to protected path '{p}'")
+                if actor == "operator":
+                    operator_notes.append(
+                        f"OPERATOR_L3_CHANGE: '{p}' modified in audited operator mode (requires L3 CODEOWNERS sign-off)"
+                    )
+                else:
+                    violations.append(
+                        f"BOUNDARY_VIOLATION: agent attempted write to protected path '{p}' "
+                        f"(if you are a platform operator updating harness/laws, separate L3 changes into a dedicated Operator PR)"
+                    )
 
-    return len(violations) == 0, {"violations": violations}
+    return len(violations) == 0, {
+        "actor": actor,
+        "violations": violations,
+        "operator_notes": operator_notes,
+    }
 
 
 def stage_arch_fitness() -> Tuple[bool, Dict[str, Any]]:
-    """Enforce Functional Core purity: zero forbidden I/O imports & line-count cap."""
+    """Enforce Functional Core purity: zero forbidden I/O imports, line-count cap, & 85% headroom warning."""
     policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
     forbidden = set(policy["forbiddenImportsInCore"])
     max_lines = int(policy["maxCoreFileLines"])
+    warn_lines = int(max_lines * HEADROOM_WARN_RATIO)
     violations: List[str] = []
+    warnings: List[str] = []
     checked_files: List[str] = []
+    file_metrics: List[Dict[str, Any]] = []
 
     for py_file in sorted((ROOT / "app" / "core").glob("*.py")):
         rel = str(py_file.relative_to(ROOT))
         checked_files.append(rel)
         text = py_file.read_text(encoding="utf-8")
-        lines = text.splitlines()
-        if len(lines) > max_lines:
-            violations.append(f"FILE_TOO_LARGE: {rel} has {len(lines)} lines (max {max_lines})")
+        line_count = len(text.splitlines())
+        pct = round((line_count / max_lines) * 100, 1)
+        file_metrics.append({"file": rel, "lines": line_count, "max_lines": max_lines, "utilization_pct": pct})
+
+        if line_count > max_lines:
+            violations.append(f"FILE_TOO_LARGE: {rel} has {line_count} lines (max {max_lines})")
+        elif line_count >= warn_lines:
+            warnings.append(
+                f"HEADROOM_WARNING: {rel} is at {line_count}/{max_lines} lines ({pct}%) — split pure module before next feature"
+            )
 
         tree = ast.parse(text, filename=rel)
         for node in ast.walk(tree):
@@ -101,7 +132,12 @@ def stage_arch_fitness() -> Tuple[bool, Dict[str, Any]]:
                 if top in forbidden:
                     violations.append(f"PURE_CORE_VIOLATION: {rel} imports from forbidden module '{node.module}'")
 
-    return len(violations) == 0, {"checked_files": checked_files, "violations": violations}
+    return len(violations) == 0, {
+        "checked_files": checked_files,
+        "file_metrics": file_metrics,
+        "warnings": warnings,
+        "violations": violations,
+    }
 
 
 def _run_subprocess(cmd: List[str]) -> Tuple[int, str, str, float]:
@@ -134,7 +170,7 @@ def stage_holdout() -> Tuple[bool, Dict[str, Any]]:
     return code == 0, {"duration_ms": dt_ms, "result": parsed}
 
 
-def run_pipeline(changed_paths: List[str] | None = None) -> Dict[str, Any]:
+def run_pipeline(changed_paths: List[str] | None = None, actor: str = "agent") -> Dict[str, Any]:
     sys.path.insert(0, str(ROOT / "mcp-server"))
     from factory_mcp_server import classify_paths  # noqa: E402
 
@@ -144,7 +180,7 @@ def run_pipeline(changed_paths: List[str] | None = None) -> Dict[str, Any]:
     stages = {}
     all_green = True
     for name, fn in [
-        ("boundary", lambda: stage_boundary(changed_paths)),
+        ("boundary", lambda: stage_boundary(changed_paths, actor=actor)),
         ("arch", stage_arch_fitness),
         ("formal", stage_formal),
         ("pbt", stage_pbt),
@@ -158,6 +194,8 @@ def run_pipeline(changed_paths: List[str] | None = None) -> Dict[str, Any]:
     total_ms = round((time.perf_counter() - t_start) * 1000, 1)
     if not all_green:
         decision = "REJECTED_BY_HARNESS"
+    elif risk["risk_tier"] == "L3" and actor == "operator":
+        decision = "OPERATOR_L3_AWAITING_REVIEW"
     elif risk["human_stop_gate_required"]:
         decision = "AWAITING_HUMAN_STOP_GATE"
     else:
@@ -165,6 +203,7 @@ def run_pipeline(changed_paths: List[str] | None = None) -> Dict[str, Any]:
 
     receipt_payload = {
         "decision": decision,
+        "actor": actor,
         "all_harness_green": all_green,
         "total_duration_ms": total_ms,
         "risk_assessment": risk,
@@ -177,11 +216,120 @@ def run_pipeline(changed_paths: List[str] | None = None) -> Dict[str, Any]:
     return receipt_payload
 
 
+def render_pretty_summary(data: Dict[str, Any]) -> str:
+    """Compact human-readable CLI summary (replaces raw 200-line JSON dumps)."""
+    risk = data["risk_assessment"]
+    stages = data["stages"]
+    holdout = stages["holdout"].get("result", {})
+    formal = stages["formal"].get("result", {})
+    mark = lambda ok: "PASS" if ok else "FAIL"
+
+    lines = [
+        "=== QuotaPulse Dark Factory Harness ===",
+        f"Decision : {data['decision']}  (Risk: {risk['risk_tier']}, Actor: {data.get('actor', 'agent')})",
+        f"Duration : {data['total_duration_ms']} ms | Receipt: {data['receipt_sha256'][:16]}",
+        "-" * 60,
+        f"  [{mark(stages['boundary']['passed'])}] 1. Boundary & SHA-256  (violations={len(stages['boundary'].get('violations', []))})",
+        f"  [{mark(stages['arch']['passed'])}] 2. Arch Fitness Core   (files={len(stages['arch'].get('checked_files', []))}, warnings={len(stages['arch'].get('warnings', []))})",
+        f"  [{mark(stages['formal']['passed'])}] 3. Z3 Formal Proofs    (laws={len(formal.get('proofs', []))}, {stages['formal'].get('duration_ms', 0)} ms)",
+        f"  [{mark(stages['pbt']['passed'])}] 4. Hypothesis PBT      ({stages['pbt'].get('duration_ms', 0)} ms)",
+        f"  [{mark(stages['holdout']['passed'])}] 5. Holdout + DTU Chaos (satisfaction={holdout.get('satisfaction_score', 'N/A')}, {holdout.get('passed_count', 0)}/{holdout.get('total_scenarios', 0)})",
+    ]
+    for w in stages["arch"].get("warnings", []):
+        lines.append(f"  [WARN] {w}")
+    for v in stages["boundary"].get("violations", []) + stages["arch"].get("violations", []):
+        lines.append(f"  [ERR ] {v}")
+    for sc in holdout.get("scenarios", []):
+        if not sc.get("passed"):
+            lines.append(f"  [HOLD] {sc['scenario']}: {sc['detail']}")
+    return "\n".join(lines)
+
+
+def render_decision_brief(data: Dict[str, Any], spec_lint: Dict[str, Any] | None = None) -> str:
+    """1-Screen Human Stop Gate Decision Brief (for PR comments & Tech Lead CLI review)."""
+    risk = data["risk_assessment"]
+    stages = data["stages"]
+    holdout = stages["holdout"].get("result", {})
+    formal = stages["formal"].get("result", {})
+    icon = lambda ok: "✅ PASS" if ok else "❌ FAIL"
+
+    decision_badge = {
+        "AUTO_MERGE_APPROVED_DARK": "🟢 `AUTO_MERGE_APPROVED_DARK`（L0/L1 自動マージ可・人間レビュー不要）",
+        "AWAITING_HUMAN_STOP_GATE": "🟡 `AWAITING_HUMAN_STOP_GATE`（L2 仕様意図の人間承認待ち）",
+        "OPERATOR_L3_AWAITING_REVIEW": "🟠 `OPERATOR_L3_AWAITING_REVIEW`（運営者L3ハーネス変更・CODEOWNERS承認待ち）",
+        "REJECTED_BY_HARNESS": "🔴 `REJECTED_BY_HARNESS`（ハーネス却下・自動修復が必要）",
+    }.get(data["decision"], data["decision"])
+
+    proved_laws = [p["law"] for p in formal.get("proofs", []) if p.get("proved")]
+    lines = [
+        "## 🏭 Dark Factory Decision Brief",
+        "",
+        f"- **Decision**: {decision_badge}",
+        f"- **Risk Tier**: `{risk['risk_tier']}` | **Actor**: `{data.get('actor', 'agent')}` | **Duration**: `{data['total_duration_ms']} ms`",
+        f"- **Receipt SHA-256**: `{data['receipt_sha256']}`",
+        "",
+        "### ✅ 1. 機械検証済み（人間がコード1行ずつ確認しなくてよい領域）",
+        "",
+        "| Stage | Result | Verified Guarantee |",
+        "| :--- | :---: | :--- |",
+        f"| Boundary & SHA-256 | {icon(stages['boundary']['passed'])} | Holdout・Laws改ざんゼロ / 書き込み境界遵守 |",
+        f"| Arch Fitness (Pure Core) | {icon(stages['arch']['passed'])} | `app/core/` I/Oゼロ・行数上限内 ({len(stages['arch'].get('checked_files', []))} files) |",
+        f"| Formal Proof (Z3 SMT) | {icon(stages['formal']['passed'])} | 全整数入力で不変条件証明 ({', '.join(proved_laws) or 'FAILED'}) |",
+        f"| Stateful PBT (Hypothesis) | {icon(stages['pbt']['passed'])} | ランダム操作列のステートフル不変性 ({stages['pbt'].get('duration_ms', 0)} ms) |",
+        f"| Holdout E2E + DTU Chaos | {icon(stages['holdout']['passed'])} | Satisfaction `{holdout.get('satisfaction_score', 'N/A')}` ({holdout.get('passed_count', 0)}/{holdout.get('total_scenarios', 0)}) — Stripe 429 / Slack 503 / 20並列レース |",
+        "",
+        "### 🧠 2. 人間が確認・判断すべきポイント（ここだけ見る）",
+        "",
+    ]
+
+    if not data["all_harness_green"]:
+        lines.append("- **自動ハーネスが失敗しています**（人間レビュー前にエージェント/実装側で修復してください）:")
+        for v in stages["boundary"].get("violations", []) + stages["arch"].get("violations", []):
+            lines.append(f"  - ⛔ `{v}`")
+        for sc in holdout.get("scenarios", []):
+            if not sc.get("passed"):
+                lines.append(f"  - ⛔ Holdout `{sc['scenario']}`: {sc['detail']}")
+    elif risk["human_stop_gate_required"]:
+        lines.extend(
+            [
+                "- **ストップゲート発火理由**:",
+                *[f"  - {r}" for r in risk.get("reasons", [])],
+                "- **人間のみが判断できる3つの問い（コード細部ではなく仕様意図を確認）**:",
+                "  1. **仕様の曖昧性**: 課金丸め規則・タイムゾーン境界・返金方針に未決事項や意図しない解釈はないか？",
+                "  2. **クロスAPI整合性**: 新規/変更ロジックが既存APIと併用されたときに業務的な違和感を生まないか？",
+                "  3. **リスク境界の妥当性**: 不変条件（`LAW-*`）の緩和や権限範囲の意図しない拡大は含まれていないか？",
+            ]
+        )
+    else:
+        lines.append("- **人間判断は不要です（L0/L1）**: 全5層ハーネスが通過しており、このまま自動マージ可能です。")
+
+    # Arch headroom early warnings
+    arch_warns = stages["arch"].get("warnings", [])
+    if arch_warns:
+        lines.append("\n### ⚠️ 3. 運営者向け早期警告（Arch Fitness 余力監視）")
+        for w in arch_warns:
+            lines.append(f"- `{w}`")
+
+    # Spec Pre-Flight Lint status
+    if spec_lint is not None:
+        lines.append(
+            f"\n### 📋 Spec Pre-Flight Readiness: `{spec_lint['readiness_score']}/100` "
+            f"(blockers: {len(spec_lint['blockers'])}, warnings: {len(spec_lint['warnings'])})"
+        )
+        for b in spec_lint["blockers"][:3]:
+            lines.append(f"- ⚠️ {b['message']}")
+
+    return "\n".join(lines) + "\n"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="QuotaPulse Software Dark Factory Runner")
     parser.add_argument("--init-manifest", action="store_true", help="Generate tamper-evident holdout manifest")
     parser.add_argument("--stage", choices=["all", "boundary", "arch", "formal", "pbt", "holdout"], default="all")
     parser.add_argument("--changed", nargs="*", default=None, help="Simulated changed paths for risk/boundary evaluation")
+    parser.add_argument("--actor", choices=["agent", "operator"], default="agent", help="Actor role for L3 boundary handling")
+    parser.add_argument("--format", choices=["json", "pretty", "brief"], default="json", help="Output format")
+    parser.add_argument("--trace", default=None, help="Optional JSONL path to append convergence loop telemetry")
     args = parser.parse_args()
 
     if args.init_manifest:
@@ -190,12 +338,38 @@ def main() -> None:
         return
 
     if args.stage == "all":
-        res = run_pipeline(args.changed)
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        res = run_pipeline(args.changed, actor=args.actor)
+        if args.trace:
+            trace_path = Path(args.trace)
+            trace_path.parent.mkdir(parents=True, exist_ok=True)
+            entry = {
+                "timestamp": round(time.time(), 3),
+                "decision": res["decision"],
+                "actor": res["actor"],
+                "all_harness_green": res["all_harness_green"],
+                "total_duration_ms": res["total_duration_ms"],
+                "risk_tier": res["risk_assessment"]["risk_tier"],
+                "stage_passed": {k: v["passed"] for k, v in res["stages"].items()},
+                "failed_stages": [k for k, v in res["stages"].items() if not v["passed"]],
+                "satisfaction_score": res["stages"]["holdout"].get("result", {}).get("satisfaction_score"),
+                "receipt_sha256": res["receipt_sha256"],
+            }
+            with trace_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+        if args.format == "pretty":
+            print(render_pretty_summary(res))
+        elif args.format == "brief":
+            sys.path.insert(0, str(ROOT / "factory"))
+            import spec_linter  # noqa: E402
+
+            print(render_decision_brief(res, spec_linter.lint_spec()))
+        else:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
         sys.exit(0 if res["all_harness_green"] else 1)
 
     fn_map = {
-        "boundary": lambda: stage_boundary(args.changed),
+        "boundary": lambda: stage_boundary(args.changed, actor=args.actor),
         "arch": stage_arch_fitness,
         "formal": stage_formal,
         "pbt": stage_pbt,

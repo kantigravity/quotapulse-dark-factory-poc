@@ -39,18 +39,24 @@ jobs:
       - name: Install harness dependencies (Z3, Hypothesis, PyYAML, pytest)
         run: pip install -r requirements-harness.txt
 
-      - name: Detect changed paths
+      - name: Detect changed paths & actor mode
         id: changed
         run: |
+          ACTOR="agent"
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             git fetch origin "${{ github.base_ref }}" --depth=1 || true
             FILES=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" | tr '\n' ' ')
-            echo "Changed PR files: ${FILES}"
+            # Trusted Operator L3 maintenance mode: ONLY when PR author is repo owner AND explicitly labeled
+            if [ "${{ github.actor }}" = "${{ github.repository_owner }}" ] && [[ "${{ join(github.event.pull_request.labels.*.name, ',') }}" == *"operator:harness-change"* ]]; then
+              ACTOR="operator"
+            fi
+            echo "Changed PR files: ${FILES} (actor=${ACTOR})"
             echo "files=${FILES}" >> "$GITHUB_OUTPUT"
           else
             echo "Non-PR event (${{ github.event_name }}): running full 5-stage verification + manifest tamper check"
             echo "files=" >> "$GITHUB_OUTPUT"
           fi
+          echo "actor=${ACTOR}" >> "$GITHUB_OUTPUT"
 
       - name: Run 5-Stage Dark Factory Harness
         id: run_harness
@@ -59,9 +65,9 @@ jobs:
           set +e
           if [ -n "${{ steps.changed.outputs.files }}" ]; then
             # shellcheck disable=SC2086
-            python3 factory/runner/factory_runner.py --changed ${{ steps.changed.outputs.files }} > harness-receipt.json
+            python3 factory/runner/factory_runner.py --actor "${{ steps.changed.outputs.actor }}" --changed ${{ steps.changed.outputs.files }} > harness-receipt.json
           else
-            python3 factory/runner/factory_runner.py > harness-receipt.json
+            python3 factory/runner/factory_runner.py --actor "${{ steps.changed.outputs.actor }}" > harness-receipt.json
           fi
           EXIT_CODE=$?
           cat harness-receipt.json
@@ -74,67 +80,21 @@ jobs:
           print(f"risk_tier={risk['risk_tier']}")
           print(f"all_green={str(data['all_harness_green']).lower()}")
           print(f"stop_gate={str(risk['human_stop_gate_required']).lower()}")
-          print(f"blocked={str(risk['agent_write_blocked']).lower()}")
+          print(f"blocked={str(risk['agent_write_blocked'] and data.get('actor') != 'operator').lower()}")
           print(f"receipt_sha={data['receipt_sha256'][:16]}")
           PY
           echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
 
-      - name: Render Markdown Receipt Summary
+      - name: Render 1-Screen Human Decision Brief
         run: |
           python3 - <<'PY' > receipt-summary.md
-          import json
+          import json, sys
+          sys.path.insert(0, "factory/runner")
+          sys.path.insert(0, "factory")
+          import factory_runner, spec_linter
           data = json.load(open("harness-receipt.json", encoding="utf-8"))
-          risk = data["risk_assessment"]
-          stages = data["stages"]
-          holdout = stages["holdout"].get("result", {})
-          formal = stages["formal"].get("result", {})
-
-          icon = lambda ok: "✅ PASS" if ok else "❌ FAIL"
-          decision_badge = {
-              "AUTO_MERGE_APPROVED_DARK": "🟢 `AUTO_MERGE_APPROVED_DARK` (L0/L1 自動マージ可)",
-              "AWAITING_HUMAN_STOP_GATE": "🟡 `AWAITING_HUMAN_STOP_GATE` (L2 人間承認ゲート待ち)",
-              "REJECTED_BY_HARNESS": "🔴 `REJECTED_BY_HARNESS` (ハーネス却下)",
-          }.get(data["decision"], data["decision"])
-
-          lines = [
-              "## 🏭 Dark Factory Harness Receipt",
-              "",
-              f"- **Decision**: {decision_badge}",
-              f"- **Risk Tier**: `{risk['risk_tier']}` (Human Stop Gate: `{risk['human_stop_gate_required']}`, Agent Blocked: `{risk['agent_write_blocked']}`)",
-              f"- **Total Duration**: `{data['total_duration_ms']} ms`",
-              f"- **Receipt SHA-256**: `{data['receipt_sha256']}`",
-              "",
-              "| Stage | Result | Details |",
-              "| :--- | :---: | :--- |",
-              f"| 1. Boundary & SHA-256 Tamper | {icon(stages['boundary']['passed'])} | violations: {len(stages['boundary'].get('violations', []))} |",
-              f"| 2. Architecture Fitness (Pure Core) | {icon(stages['arch']['passed'])} | checked: {len(stages['arch'].get('checked_files', []))} files, violations: {len(stages['arch'].get('violations', []))} |",
-              f"| 3. Formal Verification (Z3 SMT) | {icon(stages['formal']['passed'])} | proofs: {len(formal.get('proofs', []))} laws ({stages['formal'].get('duration_ms', 0)} ms) |",
-              f"| 4. Unit & Stateful PBT (Hypothesis) | {icon(stages['pbt']['passed'])} | {stages['pbt'].get('duration_ms', 0)} ms |",
-              f"| 5. Holdout E2E + DTU Chaos | {icon(stages['holdout']['passed'])} | satisfaction: `{holdout.get('satisfaction_score', 'N/A')}` ({holdout.get('passed_count', 0)}/{holdout.get('total_scenarios', 0)}) |",
-              "",
-              "### Risk Classification Reasons",
-          ]
-          for r in risk.get("reasons", []):
-              lines.append(f"- {r}")
-
-          if stages["boundary"].get("violations"):
-              lines.append("\n### ⛔ Boundary Violations")
-              for v in stages["boundary"]["violations"]:
-                  lines.append(f"- `{v}`")
-
-          if stages["arch"].get("violations"):
-              lines.append("\n### ⛔ Architecture Violations")
-              for v in stages["arch"]["violations"]:
-                  lines.append(f"- `{v}`")
-
-          if risk["human_stop_gate_required"] and data["all_harness_green"]:
-              lines.extend([
-                  "",
-                  "> [!IMPORTANT]",
-                  "> **Human Stop Gate (L2)**: 自動ハーネスは全通過していますが、コア業務/仕様領域の変更のため人間の仕様意図・不変条件承認（CODEOWNERS Review）後にマージしてください。",
-              ])
-
-          open("receipt-summary.md", "w", encoding="utf-8").write("\n".join(lines) + "\n")
+          brief = factory_runner.render_decision_brief(data, spec_linter.lint_spec())
+          open("receipt-summary.md", "w", encoding="utf-8").write(brief)
           PY
           cat receipt-summary.md >> "$GITHUB_STEP_SUMMARY"
 
@@ -146,7 +106,7 @@ jobs:
             harness-receipt.json
             receipt-summary.md
 
-      - name: Post Harness Receipt & Risk Label on PR
+      - name: Post Human Decision Brief & Risk Label on PR
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
@@ -167,11 +127,12 @@ jobs:
             }
 
             const tier = "${{ steps.run_harness.outputs.risk_tier }}";
+            const actor = "${{ steps.changed.outputs.actor }}";
             const labelMap = {
               L0: "risk:L0-auto-dark",
               L1: "risk:L1-standard-dark",
               L2: "risk:L2-human-stop-gate",
-              L3: "risk:L3-boundary-blocked",
+              L3: actor === "operator" ? "operator:harness-change" : "risk:L3-boundary-blocked",
             };
             const targetLabel = labelMap[tier];
             if (targetLabel) {
