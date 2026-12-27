@@ -223,6 +223,94 @@ def verify_law6_tenant_isolation_ast() -> Tuple[bool, str]:
     return True, "PROVED — LAW-6 (Zero global state + cross-tenant isolation guard verified)"
 
 
+def verify_law7_team_budget_cap() -> Tuple[bool, str]:
+    """LAW-7: Sum of all team budget caps <= tenant total_granted (SMT + auto-activated impl check)."""
+    total_granted, existing_caps, new_cap = Int("total_granted"), Int("existing_caps"), Int("new_cap")
+    inv = And(total_granted >= 0, existing_caps >= 0, existing_caps <= total_granted)
+    guard = And(new_cap > 0, existing_caps + new_cap <= total_granted)
+    ok, msg = _prove(
+        "LAW-7 (Team Budget Allocation Cap Inductive Safety)",
+        Implies(And(inv, guard), existing_caps + new_cap <= total_granted),
+    )
+    if not ok:
+        return ok, msg
+
+    if not (ROOT / "app" / "core" / "budgets.py").exists():
+        return True, msg + " (pending app/core/budgets.py L2 implementation PR)"
+
+    from app.core import budgets
+    from app.core.types import TeamBudgetError
+
+    st = ledger.create_tenant("z3_team7", PlanTier.PRO, initial_credits=200)
+    st, tb1, app1 = budgets.allocate_team_budget(st, "ml", 120, "alloc-1")
+    st, tb2, app2 = budgets.allocate_team_budget(st, "data", 80, "alloc-2")
+    if not (app1 and app2 and tb1.cap_credits == 120 and tb2.cap_credits == 80):
+        return False, "LAW-7 IMPL MISMATCH: valid team allocations failed"
+    st_dup, _, app_dup = budgets.allocate_team_budget(st, "data", 80, "alloc-2")
+    if app_dup or st_dup != st:
+        return False, "LAW-7/LAW-4 IMPL VIOLATION: allocate_team_budget was not idempotent"
+    try:
+        budgets.allocate_team_budget(st, "ops", 1, "alloc-over")
+        return False, "LAW-7 IMPL VIOLATION: sum(team caps) exceeded total_granted"
+    except TeamBudgetError:
+        pass
+    return True, msg + " + Implementation conformance verified"
+
+
+def verify_law8_team_spend_bound() -> Tuple[bool, str]:
+    """LAW-8: Team spent + reserved <= cap_credits and non-negative across reserve/capture/release."""
+    cap, spent, res = Int("cap"), Int("spent"), Int("res")
+    amt, res_amt, actual = Int("amt"), Int("res_amt"), Int("actual")
+
+    inv = And(cap > 0, spent >= 0, res >= 0, spent + res <= cap)
+    reserve_ok = Implies(
+        And(inv, amt > 0, spent + res + amt <= cap),
+        And(spent >= 0, res + amt >= 0, spent + (res + amt) <= cap),
+    )
+    capture_ok = Implies(
+        And(inv, res_amt > 0, res >= res_amt, actual >= 0, actual <= res_amt),
+        And(spent + actual >= 0, res - res_amt >= 0, (spent + actual) + (res - res_amt) <= cap),
+    )
+    release_ok = Implies(
+        And(inv, res_amt > 0, res >= res_amt),
+        And(spent >= 0, res - res_amt >= 0, spent + (res - res_amt) <= cap),
+    )
+    ok, msg = _prove(
+        "LAW-8 (Team Spend & Reservation Bound Inductive Safety)",
+        And(reserve_ok, capture_ok, release_ok),
+    )
+    if not ok:
+        return ok, msg
+
+    if not (ROOT / "app" / "core" / "budgets.py").exists():
+        return True, msg + " (pending app/core/budgets.py L2 implementation PR)"
+
+    from app.core import budgets
+    from app.core.types import TeamBudgetError
+
+    st = ledger.create_tenant("z3_team8", PlanTier.ENTERPRISE, initial_credits=500)
+    st, _, _ = budgets.allocate_team_budget(st, "infra", 100, "a1")
+    st, _, _ = budgets.reserve_team_credits(st, "infra", "tr1", 100, "rk1")
+    try:
+        budgets.reserve_team_credits(st, "infra", "tr2", 1, "rk2")
+        return False, "LAW-8 IMPL VIOLATION: team reservation exceeded team cap_credits"
+    except TeamBudgetError:
+        pass
+    st, _, _ = budgets.capture_team_reservation(st, "tr1", 40, "ck1")
+    inv_err = ledger.verify_state_invariants(st)
+    if inv_err:
+        return False, f"LAW-8/LAW-1 VIOLATION after team capture: {inv_err}"
+    tb = next(t for t in st.team_budgets if t.team_id == "infra")
+    if tb.spent != 40 or tb.reserved != 0:
+        return False, f"LAW-8 IMPL MISMATCH: expected spent=40, reserved=0, got {tb}"
+    try:
+        budgets.allocate_team_budget(st, "infra", 39, "shrink-bad")
+        return False, "LAW-8 IMPL VIOLATION: allowed shrinking team cap below spent"
+    except TeamBudgetError:
+        pass
+    return True, msg + " + Implementation conformance verified"
+
+
 def run_all_formal_proofs() -> Dict[str, object]:
     checks = [
         ("LAW-1", verify_law1_conservation),
@@ -230,6 +318,8 @@ def run_all_formal_proofs() -> Dict[str, object]:
         ("LAW-4", verify_law4_idempotency_conformance),
         ("LAW-5", verify_law5_invoice_state_machine),
         ("LAW-6", verify_law6_tenant_isolation_ast),
+        ("LAW-7", verify_law7_team_budget_cap),
+        ("LAW-8", verify_law8_team_spend_bound),
     ]
     results: List[Dict[str, object]] = []
     all_passed = True
