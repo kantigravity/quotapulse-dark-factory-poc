@@ -34,6 +34,10 @@ class TenantIsolationError(DomainError):
     """Raised when a cross-tenant operation is attempted."""
 
 
+class TeamBudgetError(DomainError):
+    """Raised on team sub-budget lookup, cap, or bound violations."""
+
+
 class PlanTier(str, Enum):
     FREE = "free"
     PRO = "pro"
@@ -95,6 +99,7 @@ class Reservation:
     status: ReservationStatus = ReservationStatus.OPEN
     captured_amount: int = 0
     idempotency_key: str = ""
+    team_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -110,9 +115,21 @@ class Invoice:
 @dataclass(frozen=True)
 class AlertEvent:
     tenant_id: str
-    threshold_pct: int  # 80 or 100
+    threshold_pct: int  # 80, 90, or 100
     usage_pct: float
     period_key: str
+
+
+@dataclass(frozen=True)
+class TeamBudget:
+    team_id: str
+    cap_credits: int
+    reserved: int = 0
+    spent: int = 0
+
+    @property
+    def available_credits(self) -> int:
+        return self.cap_credits - self.spent - self.reserved
 
 
 @dataclass(frozen=True)
@@ -126,6 +143,7 @@ class TenantState:
     entries: Tuple[LedgerEntry, ...] = ()
     reservations: Tuple[Reservation, ...] = ()
     invoices: Tuple[Invoice, ...] = ()
+    team_budgets: Tuple[TeamBudget, ...] = ()
     processed_keys: FrozenSet[str] = field(default_factory=frozenset)
     emitted_alerts: FrozenSet[str] = field(default_factory=frozenset)
     billing_period: str = "2026-12"
