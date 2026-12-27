@@ -14,6 +14,7 @@ from app.core.types import (
     PlanTier,
     Reservation,
     ReservationStatus,
+    TeamBudget,
     TenantState,
 )
 
@@ -48,6 +49,7 @@ def _serialize_state(state: TenantState) -> str:
                 "status": r.status.value,
                 "captured_amount": r.captured_amount,
                 "idempotency_key": r.idempotency_key,
+                "team_id": r.team_id,
             }
             for r in state.reservations
         ],
@@ -61,6 +63,15 @@ def _serialize_state(state: TenantState) -> str:
                 "payment_event_id": inv.payment_event_id,
             }
             for inv in state.invoices
+        ],
+        "team_budgets": [
+            {
+                "team_id": tb.team_id,
+                "cap_credits": tb.cap_credits,
+                "reserved": tb.reserved,
+                "spent": tb.spent,
+            }
+            for tb in state.team_budgets
         ],
     }
     return json.dumps(payload, ensure_ascii=False)
@@ -87,6 +98,7 @@ def _deserialize_state(raw: str) -> TenantState:
                 status=ReservationStatus(r["status"]),
                 captured_amount=r["captured_amount"],
                 idempotency_key=r["idempotency_key"],
+                team_id=r.get("team_id", ""),
             )
             for r in d["reservations"]
         ),
@@ -100,6 +112,15 @@ def _deserialize_state(raw: str) -> TenantState:
                 payment_event_id=inv["payment_event_id"],
             )
             for inv in d["invoices"]
+        ),
+        team_budgets=tuple(
+            TeamBudget(
+                team_id=tb["team_id"],
+                cap_credits=tb["cap_credits"],
+                reserved=tb["reserved"],
+                spent=tb["spent"],
+            )
+            for tb in d.get("team_budgets", [])
         ),
     )
 

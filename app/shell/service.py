@@ -5,8 +5,8 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from app.core import ledger
-from app.core.types import Invoice, PlanTier, Reservation, TenantState
+from app.core import budgets, ledger
+from app.core.types import Invoice, PlanTier, Reservation, TeamBudget, TenantState
 from app.shell.repository import TenantRepository
 
 
@@ -126,6 +126,80 @@ class QuotaPulseService:
         with self._lock_for(tenant_id):
             state = self.get_tenant(tenant_id)
             new_state, applied = ledger.release_reservation(state, reservation_id, idempotency_key)
+            if applied:
+                self.repo.save(new_state)
+            return new_state, applied
+
+    def allocate_team_budget(
+        self,
+        tenant_id: str,
+        team_id: str,
+        cap_credits: int,
+        idempotency_key: str,
+    ) -> Tuple[TenantState, TeamBudget, bool]:
+        with self._lock_for(tenant_id):
+            state = self.get_tenant(tenant_id)
+            new_state, team_budget, applied = budgets.allocate_team_budget(
+                state, team_id, cap_credits, idempotency_key
+            )
+            if applied:
+                self.repo.save(new_state)
+            return new_state, team_budget, applied
+
+    def reserve_team_credits(
+        self,
+        tenant_id: str,
+        team_id: str,
+        reservation_id: str,
+        amount: int,
+        idempotency_key: str,
+    ) -> Tuple[TenantState, Reservation, bool]:
+        with self._lock_for(tenant_id):
+            state = self.get_tenant(tenant_id)
+            new_state, res, applied = budgets.reserve_team_credits(
+                state, team_id, reservation_id, amount, idempotency_key
+            )
+            if applied:
+                self.repo.save(new_state)
+            return new_state, res, applied
+
+    def capture_team_reservation(
+        self,
+        tenant_id: str,
+        reservation_id: str,
+        actual_amount: int,
+        idempotency_key: str,
+    ) -> Tuple[TenantState, bool]:
+        with self._lock_for(tenant_id):
+            state = self.get_tenant(tenant_id)
+            new_state, alerts, applied = budgets.capture_team_reservation(
+                state, reservation_id, actual_amount, idempotency_key
+            )
+            if applied:
+                self.repo.save(new_state)
+                if self.slack is not None:
+                    for alert in alerts:
+                        self._with_retry(
+                            lambda a=alert: self.slack.post_quota_alert(
+                                tenant_id=a.tenant_id,
+                                threshold_pct=a.threshold_pct,
+                                usage_pct=a.usage_pct,
+                                dedupe_key=f"{a.tenant_id}:{a.period_key}:{a.threshold_pct}",
+                            )
+                        )
+            return new_state, applied
+
+    def release_team_reservation(
+        self,
+        tenant_id: str,
+        reservation_id: str,
+        idempotency_key: str,
+    ) -> Tuple[TenantState, bool]:
+        with self._lock_for(tenant_id):
+            state = self.get_tenant(tenant_id)
+            new_state, applied = budgets.release_team_reservation(
+                state, reservation_id, idempotency_key
+            )
             if applied:
                 self.repo.save(new_state)
             return new_state, applied
