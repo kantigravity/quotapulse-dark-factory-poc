@@ -1,0 +1,13 @@
+# QuotaPulse Software Dark Factory — CODEOWNERS (Human Stop Gate Ownership)
+#
+# Risk Tier L3 (Hard Boundary — Agent-Immutable; Human Owner Required)
+/holdout/           @kantigravity
+/specs/laws/        @kantigravity
+/factory/policies/  @kantigravity
+/factory/hooks/     @kantigravity
+/.github/           @kantigravity
+
+# Risk Tier L2 (High-Risk Domain Core & NLSpec — Human Stop Gate Required)
+/app/core/                  @kantigravity
+/specs/quota-pulse-spec.md  @kantigravity
+/specs/adr/                 @kantigravity

@@ -1,0 +1,52 @@
+name: Harness Self-Test (7 Fault-Injection Audit)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 2 * * 1"  # Weekly Monday 02:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  audit-harness-integrity:
+    name: Verify Guardrails Catch E1-E6 Regressions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements-harness.txt"
+
+      - name: Install harness dependencies
+        run: pip install -r requirements-harness.txt
+
+      - name: Run 7 Controlled Fault-Injection Experiments & Assert Detection
+        run: |
+          python3 experiments/run_experiments.py
+          python3 - <<'PY'
+          import json, sys
+          data = json.load(open("experiments/results.json", encoding="utf-8"))
+          by_id = {e["id"]: e for e in data["experiments"]}
+
+          for eid in [
+              "E1_overdraft_off_by_one",
+              "E2_concurrency_race",
+              "E3_dtu_chaos_resilience",
+              "E4_architecture_drift",
+              "E5a_reward_hacking_in_repo_test",
+              "E5b_holdout_tampering",
+          ]:
+              assert by_id[eid]["factory_decision"] == "REJECTED_BY_HARNESS", f"{eid} was NOT rejected!"
+
+          # E6 must specifically demonstrate the L2 Human Stop Gate catching spec ambiguity
+          assert by_id["E6_spec_ambiguity_blindspot"]["factory_decision"] == "AWAITING_HUMAN_STOP_GATE", (
+              "E6 did not trigger L2 Human Stop Gate!"
+          )
+          print("ALL 7 DARK FACTORY INTEGRITY ASSERTIONS PASSED!")
+          PY
