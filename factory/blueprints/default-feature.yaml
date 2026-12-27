@@ -1,0 +1,46 @@
+# Declarative Blueprint Workflow (Stripe Minions Blueprints + OpenAI Parallel Specialists)
+apiVersion: openfactory.dev/v0.2-blueprint
+kind: FactoryBlueprint
+metadata:
+  name: default-feature-delivery
+  description: >
+    Alternates zero-token deterministic checks (Spec Pre-Flight, Risk Triage, 5-Layer Harness)
+    with parallel Specialist Review Agents, protected by hard retry/token/cost circuit breakers.
+
+circuitBreaker:
+  maxIterations: 3
+  maxEstimatedTokens: 120000
+  maxCostUsd: 1.50
+  maxWallSeconds: 120.0
+  # Approximate blended cost per 1K tokens for budgeting autonomous worker + review loops
+  usdPer1kTokens: 0.008
+
+nodes:
+  - id: spec_preflight
+    type: deterministic
+    description: "Abort with 0 agent tokens if NLSpec contains unresolved ambiguities"
+    failFast: true
+
+  - id: risk_triage
+    type: deterministic
+    description: "Classify changed paths into L0-L3 and block unauthorized L3 writes"
+    failFast: true
+
+  - id: harness_verify
+    type: deterministic
+    description: "Run all 5 deterministic/formal/DTU/Holdout verification stages"
+    retryable: true
+
+  - id: specialist_review
+    type: parallel_specialists
+    description: "Run 4 domain specialist reviewers concurrently and escalate risk on BLOCK/WARN"
+    specialists:
+      - security
+      - architecture
+      - data_integrity
+      - spec_alignment
+    maxWorkers: 4
+
+  - id: gate_decision
+    type: deterministic
+    description: "Synthesize Harness + 4 Specialists + Risk Tier + Circuit Breaker into final verdict"

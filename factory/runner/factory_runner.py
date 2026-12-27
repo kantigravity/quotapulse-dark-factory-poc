@@ -282,7 +282,11 @@ def render_pretty_summary(data: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def render_decision_brief(data: Dict[str, Any], spec_lint: Dict[str, Any] | None = None) -> str:
+def render_decision_brief(
+    data: Dict[str, Any],
+    spec_lint: Dict[str, Any] | None = None,
+    specialist_review: Dict[str, Any] | None = None,
+) -> str:
     """1-Screen Human Stop Gate Decision Brief (for PR comments & Tech Lead CLI review)."""
     risk = data["risk_assessment"]
     stages = data["stages"]
@@ -295,6 +299,8 @@ def render_decision_brief(data: Dict[str, Any], spec_lint: Dict[str, Any] | None
         "AWAITING_HUMAN_STOP_GATE": "🟡 `AWAITING_HUMAN_STOP_GATE`（L2 仕様意図の人間承認待ち）",
         "OPERATOR_L3_AWAITING_REVIEW": "🟠 `OPERATOR_L3_AWAITING_REVIEW`（運営者L3ハーネス変更・CODEOWNERS承認待ち）",
         "REJECTED_BY_HARNESS": "🔴 `REJECTED_BY_HARNESS`（ハーネス却下・自動修復が必要）",
+        "REJECTED_BY_SPECIALIST_REVIEW": "🔴 `REJECTED_BY_SPECIALIST_REVIEW`（専門レビューエージェント却下）",
+        "CIRCUIT_BREAKER_TRIPPED": "🛑 `CIRCUIT_BREAKER_TRIPPED`（コスト/リトライ上限到達・人間エスカレーション）",
     }.get(data["decision"], data["decision"])
 
     proved_laws = [p["law"] for p in formal.get("proofs", []) if p.get("proved")]
@@ -315,17 +321,36 @@ def render_decision_brief(data: Dict[str, Any], spec_lint: Dict[str, Any] | None
         f"| Stateful PBT (Hypothesis) | {icon(stages['pbt']['passed'])} | ランダム操作列のステートフル不変性 ({stages['pbt'].get('duration_ms', 0)} ms) |",
         f"| Holdout E2E + DTU Chaos | {icon(stages['holdout']['passed'])} | Satisfaction `{holdout.get('satisfaction_score', 'N/A')}` ({holdout.get('passed_count', 0)}/{holdout.get('total_scenarios', 0)}) |",
         "",
-        "### 🧠 2. 人間が確認・判断すべきポイント（ここだけ見る）",
-        "",
     ]
 
-    if not data["all_harness_green"]:
-        lines.append("- **自動ハーネスが失敗しています**（人間レビュー前にエージェント/実装側で修復してください）:")
+    if specialist_review is not None:
+        st_icon = {"APPROVE": "✅ APPROVE", "WARN": "⚠️ WARN", "BLOCK": "🛑 BLOCK"}
+        lines.extend(
+            [
+                f"### 🤖 2. 並列専門レビューエージェント結果（{specialist_review['parallel_wall_ms']} ms / {specialist_review['total_estimated_tokens']} est. tokens）",
+                "",
+                "| Specialist | Verdict | Summary |",
+                "| :--- | :---: | :--- |",
+            ]
+        )
+        for v in specialist_review.get("verdicts", []):
+            lines.append(f"| `{v['specialist']}` | {st_icon.get(v['status'], v['status'])} | {v['summary']} |")
+        lines.append("")
+
+    lines.extend(["### 🧠 3. 人間が確認・判断すべきポイント（ここだけ見る）", ""])
+
+    if not data["all_harness_green"] or (specialist_review is not None and not specialist_review["passed"]):
+        lines.append("- **自動ゲートが失敗しています**（人間レビュー前にエージェント/実装側で修復してください）:")
         for v in stages["boundary"].get("violations", []) + stages["arch"].get("violations", []):
             lines.append(f"  - ⛔ `{v}`")
         for sc in holdout.get("scenarios", []):
             if not sc.get("passed"):
                 lines.append(f"  - ⛔ Holdout `{sc['scenario']}`: {sc['detail']}")
+        if specialist_review is not None:
+            for sv in specialist_review.get("verdicts", []):
+                for f in sv.get("findings", []):
+                    if f["severity"] == "BLOCK":
+                        lines.append(f"  - 🛑 [{sv['specialist']}/{f['rule']}] `{f['file']}:{f['line']}` {f['message']}")
     elif risk["human_stop_gate_required"]:
         lines.extend(
             [
@@ -338,11 +363,11 @@ def render_decision_brief(data: Dict[str, Any], spec_lint: Dict[str, Any] | None
             ]
         )
     else:
-        lines.append("- **人間判断は不要です（L0/L1）**: 全5層ハーネスが通過しており、このまま自動マージ可能です。")
+        lines.append("- **人間判断は不要です（L0/L1）**: 全5層ハーネス＋4専門レビューが通過しており、このまま自動マージ可能です。")
 
     arch_warns = stages["arch"].get("warnings", [])
     if arch_warns:
-        lines.append("\n### ⚠️ 3. 運営者向け早期警告（Arch Fitness 余力監視）")
+        lines.append("\n### ⚠️ 4. 運営者向け早期警告（Arch Fitness 余力監視）")
         for w in arch_warns:
             lines.append(f"- `{w}`")
 

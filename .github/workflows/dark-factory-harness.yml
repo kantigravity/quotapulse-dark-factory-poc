@@ -85,25 +85,47 @@ jobs:
           PY
           echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
 
-      - name: Render 1-Screen Human Decision Brief
+      - name: Run 4 Parallel Specialist Review Agents & Render Decision Brief
+        id: specialist_review
         run: |
-          python3 - <<'PY' > receipt-summary.md
-          import json, sys
+          python3 - <<'PY'
+          import json, os, sys
           sys.path.insert(0, "factory/runner")
           sys.path.insert(0, "factory")
-          import factory_runner, spec_linter
+          import factory_runner, reviewers, spec_linter
+
           data = json.load(open("harness-receipt.json", encoding="utf-8"))
-          brief = factory_runner.render_decision_brief(data, spec_linter.lint_spec())
+          changed_raw = os.environ.get("CHANGED_FILES", "").strip()
+          changed = changed_raw.split() if changed_raw else None
+          spec_rev = reviewers.run_parallel_specialist_reviews(changed_paths=changed)
+          open("specialist-review.json", "w", encoding="utf-8").write(
+              json.dumps(spec_rev, ensure_ascii=False, indent=2)
+          )
+
+          if not spec_rev["passed"] and data["all_harness_green"]:
+              data["decision"] = "REJECTED_BY_SPECIALIST_REVIEW"
+
+          brief = factory_runner.render_decision_brief(
+              data,
+              spec_linter.lint_spec(),
+              specialist_review=spec_rev,
+          )
           open("receipt-summary.md", "w", encoding="utf-8").write(brief)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh_out:
+              gh_out.write(f"specialists_passed={str(spec_rev['passed']).lower()}\n")
+              gh_out.write(f"blocked_by={','.join(spec_rev['blocked_by'])}\n")
           PY
           cat receipt-summary.md >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CHANGED_FILES: ${{ steps.changed.outputs.files }}
 
-      - name: Upload Harness Receipt Artifact
+      - name: Upload Harness & Specialist Review Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: harness-receipt
           path: |
             harness-receipt.json
+            specialist-review.json
             receipt-summary.md
 
       - name: Post Human Decision Brief & Risk Label on PR
@@ -143,7 +165,7 @@ jobs:
               }
             }
 
-      - name: Enforce Deterministic Harness Gate
+      - name: Enforce Deterministic Harness & Parallel Specialist Gate
         run: |
           if [ "${{ steps.run_harness.outputs.all_green }}" != "true" ]; then
             echo "::error::Dark Factory Harness REJECTED this change (decision=${{ steps.run_harness.outputs.decision }})."
@@ -153,4 +175,8 @@ jobs:
             echo "::error::L3 Hard Boundary violation: agent-immutable path modified."
             exit 1
           fi
-          echo "All 5 harness stages passed (decision=${{ steps.run_harness.outputs.decision }})."
+          if [ "${{ steps.specialist_review.outputs.specialists_passed }}" != "true" ]; then
+            echo "::error::Parallel Specialist Review BLOCKED this change (blocked_by=${{ steps.specialist_review.outputs.blocked_by }})."
+            exit 1
+          fi
+          echo "All 5 harness stages + 4 parallel specialist reviewers passed."

@@ -50,3 +50,6 @@ jobs:
           )
           print("ALL 7 DARK FACTORY INTEGRITY ASSERTIONS PASSED!")
           PY
+
+      - name: Run Blueprint Circuit Breaker & 4-Specialist Review Tests (T1-T5)
+        run: pytest experiments/test_blueprint_and_reviewers.py -v

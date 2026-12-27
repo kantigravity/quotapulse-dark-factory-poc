@@ -75,6 +75,8 @@ git init -b main
 | **設置運営者** | `./factory-ctl scaffold-feature <name>` | 新要件追加時の4層同期チェックリスト出力 |
 | **利用者** | `./factory-ctl lint-spec` | エージェント起動前の仕様曖昧性・クロスAPI規約チェック（100点採点） |
 | **利用者** | `./factory-ctl triage <paths...>` | 着手前の Risk Tier（L0–L3）＆ストップゲート事前プレビュー |
+| **利用者** | `./factory-ctl blueprint --changed <paths...>` | 宣言的 Blueprint オーケストレータ（Circuit Breaker 予算統制＋5層ハーネス＋4並列専門レビュー） |
+| **利用者** | `./factory-ctl review --changed <paths...>` | 4並列専門レビューエージェント（Security / Architecture / Data Integrity / Spec Alignment）単体実行 |
 | **利用者** | `./factory-ctl run --format pretty\|brief\|json` | 5層ハーネス実行（人間向け8行サマリ / 1画面Decision Brief / JSON） |
 | **利用者** | `./factory-ctl brief --changed <paths...>` | L2人間承認用の1画面 Decision Brief 生成 |
 
