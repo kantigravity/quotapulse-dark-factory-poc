@@ -34,3 +34,7 @@ B2B向け **API従量課金・マルチテナントクレジット台帳・請�
 ```
 
 検証結果レポートは `docs/validation-report.md` および `experiments/results.json` を参照してください。
+
+## 多言語・検証スタック比較ベンチマーク (`benchmarks/`)
+Python+Z3 / TypeScript (strict+Zod+fast-check) / Rust (`#![no_std]`+Typestate) / Bend 2.0.41 の4スタック比較は `benchmarks/run_polyglot_benchmark.py` および `docs/polyglot-comparison-report.md` を参照してください。
+

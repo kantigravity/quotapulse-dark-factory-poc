@@ -1,0 +1,7 @@
+[package]
+name = "quotapulse_core"
+version = "0.1.0"
+edition = "2021"
+
+# ZERO external dependencies and ZERO I/O — enforced physically by Cargo.toml!
+[dependencies]
