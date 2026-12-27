@@ -1,0 +1,75 @@
+{
+  "baseline": {
+    "python_z3": {
+      "compile_ok": true,
+      "formal_ok": true,
+      "pbt_ok": true,
+      "arch_ok": true,
+      "total_ms": 2881.6,
+      "breakdown_ms": {
+        "z3": 192.8,
+        "pbt": 2592.7,
+        "arch": 96.1
+      },
+      "core_loc": 566,
+      "verification_loc": 402
+    },
+    "typescript_zod_fc": {
+      "compile_ok": true,
+      "pbt_ok": true,
+      "total_ms": 415.4,
+      "breakdown_ms": {
+        "tsc": 221.5,
+        "fast_check": 193.9
+      },
+      "error": "",
+      "core_loc": 311,
+      "verification_loc": 134
+    },
+    "rust_typestate": {
+      "compile_ok": true,
+      "pbt_ok": true,
+      "total_ms": 473.6,
+      "breakdown_ms": {
+        "cargo_check": 170.0,
+        "cargo_test": 303.6
+      },
+      "error": "",
+      "core_loc": 295,
+      "verification_loc": 129
+    },
+    "bend2_laws": {
+      "compile_and_proof_ok": true,
+      "total_ms": 282.6,
+      "output": "ALL PROOFS CHECK\nUse --verdict for mathematical validity.",
+      "core_loc": 70,
+      "verification_loc": 155
+    }
+  },
+  "fault_injection_matrix": {
+    "M1_law1_conservation_bug": {
+      "python_z3": "RUNTIME_PBT",
+      "typescript_zod_fc": "RUNTIME_PBT",
+      "rust_typestate": "RUNTIME_PBT",
+      "bend2_laws": "COMPILE_TIME_PROOF"
+    },
+    "M2_law5_paid_to_voided": {
+      "python_z3": "FORMAL_Z3_AND_PBT",
+      "typescript_zod_fc": "COMPILE_TIME",
+      "rust_typestate": "COMPILE_TIME",
+      "bend2_laws": "COMPILE_TIME_PROOF"
+    },
+    "M3_law2_overdraft_guard_broken": {
+      "python_z3": "FORMAL_Z3_AND_PBT",
+      "typescript_zod_fc": "MISSED",
+      "rust_typestate": "RUNTIME_PBT",
+      "bend2_laws": "COMPILE_TIME_PROOF"
+    },
+    "M4_pure_core_io_leak": {
+      "python_z3": "EXTERNAL_ARCH_LINTER",
+      "typescript_zod_fc": "COMPILE_TIME",
+      "rust_typestate": "COMPILE_TIME (no_std)",
+      "bend2_laws": "COMPILE_TIME (IO_MONAD)"
+    }
+  }
+}
