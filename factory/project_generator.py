@@ -45,6 +45,7 @@ def generate_custom_project(dest: Path, app_name: str, owner: str = "your-github
         "factory/cli.py",
         "factory/blueprint.py",
         "factory/reviewers.py",
+        "factory/semantic_reviewer.py",
         "factory/sandbox.py",
         "factory/day2.py",
         "factory/merge_queue.py",
