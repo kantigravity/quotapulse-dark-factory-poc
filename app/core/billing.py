@@ -121,6 +121,8 @@ def calculate_downgrade_proration_refund_cents(
     if remaining_days > total_days:
         raise InvalidAmountError("remaining_days cannot exceed total_days")
 
+    if rounding_policy not in ("floor", "ceil", "no_refund"):
+        raise InvalidAmountError(f"unsupported rounding_policy: {rounding_policy}")
     if rounding_policy == "no_refund":
         return 0
     numerator = monthly_price_diff_cents * remaining_days
