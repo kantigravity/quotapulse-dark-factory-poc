@@ -26,6 +26,18 @@
    - 状態遷移: `draft` → `issued` → `paid` または `voided` のみ許可。
    - Stripe DTU で PaymentIntent を作成し、Webhook (`invoice.payment_succeeded`) 受信で `paid` へ遷移（重複Webhookでも冪等）。
    - `paid` 済み請求書の `void` は禁止（Credit Note が必要）。
+7. **チーム単位のサブ予算枠管理（Team Sub-Budgets）**:
+   - テナント内に名前付きチーム予算 `TeamBudget(team_id, cap_credits, reserved=0, spent=0)` を割り当て、チーム別の上限付きクレジット予約・確定・解放を行う。
+   - **Pure Core モジュール**: `app/core/budgets.py`（副作用・I/O禁止、400行以下）および `app/core/types.py` に `TeamBudget`・`TeamBudgetError`（`DomainError` のサブクラス）と `TenantState.team_budgets: Tuple[TeamBudget, ...] = ()`、`Reservation.team_id: str = ""` を追加する。
+   - **Core 純粋関数 (`app/core/budgets.py`)**:
+     - `allocate_team_budget(state, team_id, cap_credits, idempotency_key) -> Tuple[TenantState, TeamBudget, bool]`
+     - `reserve_team_credits(state, team_id, reservation_id, amount, idempotency_key) -> Tuple[TenantState, Reservation, bool]`
+     - `capture_team_reservation(state, reservation_id, actual_amount, idempotency_key) -> Tuple[TenantState, Tuple[AlertEvent, ...], bool]`（チーム消費率90%以上で期間・チームごとに1回 `AlertEvent` を返却）
+     - `release_team_reservation(state, reservation_id, idempotency_key) -> Tuple[TenantState, bool]`
+   - **クロスAPI整合性ルール（既存APIとの相互作用）**:
+     - チーム紐づき予約（`Reservation.team_id != ""`）に対して既存の `ledger.capture_reservation` / `ledger.release_reservation` が直接呼ばれた場合でも、必ず `TeamBudget.reserved` / `TeamBudget.spent` および90%チームアラートが同期更新される Single Source of Truth 構造を維持する（`team.reserved` リーク禁止）。
+   - **Imperative Shell (`app/shell/repository.py`, `app/shell/service.py`)**:
+     - SQLite で `team_budgets` と `Reservation.team_id` を永続化・復元し、`QuotaPulseService` にスレッドセーフな4メソッド（`allocate_team_budget`, `reserve_team_credits`, `capture_team_reservation`, `release_team_reservation`）を公開する。
 
 ## 3. 絶対に破ってはならない不変条件（Formal Laws）
 - **LAW-1 (Conservation)**: 任意の操作列のあと、`balance == sum(grants) - sum(captured_actuals)` が常に成立する。
@@ -34,7 +46,10 @@
 - **LAW-4 (Idempotency)**: 同一 `idempotency_key` の再適用は状態 `(balance, reserved, entries)` を一切変化させない。
 - **LAW-5 (Invoice Monotonicity)**: 終端状態 (`paid`, `voided`) から他の状態への遷移は数学的に到達不能である。
 - **LAW-6 (Tenant Isolation)**: テナントAに対する操作はテナントBの状態を一切参照・変更しない。
+- **LAW-7 (Team Budget Allocation Cap)**: 任意の時点で `sum(team.cap_credits for team in team_budgets) <= total_granted`。
+- **LAW-8 (Team Spend & Reservation Bound)**: 任意のチームについて `team.spent >= 0`、`team.reserved >= 0`、かつ `team.spent + team.reserved <= team.cap_credits`。
 
-## 4. 仕様の曖昧点と意思決定ログ（検証実験用）
-- **AMBIGUITY-1 (日割り返金丸め規則 — PR #1 にて明確化案を提示)**: 月途中で `pro` から `free` へダウングレードする際の余剰クレジット返金計算は、基本ポリシーとして `floor`（1セント未満切り捨て）を採用し、不正なポリシー文字列は `InvalidAmountError` で明示拒否する（L2人間ストップゲート承認対象）。
-- **AMBIGUITY-2 (タイムゾーン境界)**: 月次クレジット枠リセット基準時刻（UTC 00:00 vs テナント契約地域 JST 00:00）— 未確定（要業務承認）。
+## 4. 確定済みビジネス意思決定ログ（課金・運用ポリシー）
+- **日割り返金丸め規則（PR #1 承認済み）**: 月途中で `pro` から `free` へダウングレードする際の余剰クレジット返金計算は `floor`（1セント未満切り捨て）を採用し、不正なポリシー文字列は `InvalidAmountError` で明示拒否する。
+- **タイムゾーン境界（承認済み）**: 月次クレジット枠リセットおよび請求期間境界は `UTC 00:00` を基準とする。
+

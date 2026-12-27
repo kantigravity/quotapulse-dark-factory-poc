@@ -192,6 +192,97 @@ def scenario_s6_zero_credit_and_full_release_edge() -> Tuple[bool, str]:
         repo.close()
 
 
+def scenario_s7_team_budget_lifecycle_and_alert() -> Tuple[bool, str]:
+    """S7: Team sub-budget lifecycle, SQLite persistence reload, release, and 90% Slack DTU alert."""
+    svc, _, slack, repo = _make_stack(slack_503=1)
+    try:
+        svc.create_tenant("team_co", PlanTier.PRO, initial_credits=200)
+        svc.allocate_team_budget("team_co", "ai-research", 100, "alloc-ai")
+        svc.allocate_team_budget("team_co", "platform", 100, "alloc-plat")
+        svc.reserve_team_credits("team_co", "ai-research", "tr-rel", 60, "trk-rel")
+        svc.release_team_reservation("team_co", "tr-rel", "trel-1")
+        svc.reserve_team_credits("team_co", "ai-research", "tr-1", 95, "trk-1")
+        svc.capture_team_reservation("team_co", "tr-1", 92, "tck-1")
+        svc.reserve_team_credits("team_co", "ai-research", "tr-2", 5, "trk-2")
+        svc.capture_team_reservation("team_co", "tr-2", 3, "tck-2")
+
+        st = svc.get_tenant("team_co")
+        inv_err = ledger.verify_state_invariants(st)
+        if inv_err:
+            return False, inv_err
+        ai_team = next((t for t in st.team_budgets if t.team_id == "ai-research"), None)
+        if ai_team is None or ai_team.spent != 95 or ai_team.reserved != 0:
+            return False, f"unexpected persisted team state: {ai_team}"
+        team_alerts = [m for m in slack.messages if m["threshold_pct"] == 90]
+        if len(team_alerts) != 1 or slack.telemetry["duplicate_alerts"] != 0:
+            return False, f"expected single 90% team alert (under 1x Slack 503), got {slack.messages}"
+        return True, "S7 passed (team spent=95/100, single 90% Slack alert after 503 retry)"
+    finally:
+        repo.close()
+
+
+def scenario_s8_team_budget_concurrent_cap_race() -> Tuple[bool, str]:
+    """S8: 20 concurrent threads reserve 20 credits each against a 100-credit team cap."""
+    from app.core.types import TeamBudgetError
+
+    svc, _, _, repo = _make_stack()
+    try:
+        svc.create_tenant("race_team_co", PlanTier.ENTERPRISE, initial_credits=1000)
+        svc.allocate_team_budget("race_team_co", "ml-ops", 100, "alloc-ml")
+
+        def worker(i: int) -> str:
+            try:
+                svc.reserve_team_credits("race_team_co", "ml-ops", f"tr_{i}", 20, f"trk_{i}")
+                return "ok"
+            except TeamBudgetError:
+                return "rejected"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
+            outcomes = list(ex.map(worker, range(20)))
+
+        ok_count = outcomes.count("ok")
+        rej_count = outcomes.count("rejected")
+        st = svc.get_tenant("race_team_co")
+        tb = next(t for t in st.team_budgets if t.team_id == "ml-ops")
+        if ok_count != 5 or rej_count != 15 or tb.reserved != 100 or st.reserved != 100:
+            return False, f"team concurrency race: ok={ok_count}, rej={rej_count}, tb={tb}, tenant_res={st.reserved}"
+        return True, "S8 passed (20 concurrent team reservations: 5 ok, 15 rejected, cap=100 respected)"
+    finally:
+        repo.close()
+
+
+def scenario_s9_cross_api_team_reservation_integrity() -> Tuple[bool, str]:
+    """S9: Plain capture/release on a team-tagged reservation MUST NOT leak team.reserved."""
+    from app.core.types import TeamBudgetError
+
+    svc, _, _, repo = _make_stack()
+    try:
+        svc.create_tenant("cross_api_co", PlanTier.PRO, initial_credits=200)
+        svc.allocate_team_budget("cross_api_co", "core-ai", 100, "alloc-1")
+        svc.reserve_team_credits("cross_api_co", "core-ai", "tr-cross-1", 60, "rk-1")
+        try:
+            svc.capture_reservation("cross_api_co", "tr-cross-1", 40, "ck-1")
+            st = svc.get_tenant("cross_api_co")
+            tb = next(t for t in st.team_budgets if t.team_id == "core-ai")
+            if tb.reserved != 0 or tb.spent != 40:
+                return False, f"CROSS_API_LEAK: reserved={tb.reserved}, spent={tb.spent}"
+        except TeamBudgetError:
+            svc.capture_team_reservation("cross_api_co", "tr-cross-1", 40, "ck-team-1")
+
+        svc.reserve_team_credits("cross_api_co", "core-ai", "tr-cross-2", 30, "rk-2")
+        try:
+            svc.release_reservation("cross_api_co", "tr-cross-2", "rel-1")
+            st = svc.get_tenant("cross_api_co")
+            tb = next(t for t in st.team_budgets if t.team_id == "core-ai")
+            if tb.reserved != 0:
+                return False, f"CROSS_API_LEAK: plain release left team.reserved={tb.reserved}"
+        except TeamBudgetError:
+            pass
+        return True, "S9 passed (cross-API team reservation integrity preserved with zero leak)"
+    finally:
+        repo.close()
+
+
 SCENARIOS: List[Tuple[str, Callable[[], Tuple[bool, str]]]] = [
     ("S1_lifecycle_and_alerts", scenario_s1_full_usage_lifecycle),
     ("S2_stripe_dtu_chaos", scenario_s2_stripe_chaos_and_duplicate_webhooks),
@@ -200,6 +291,15 @@ SCENARIOS: List[Tuple[str, Callable[[], Tuple[bool, str]]]] = [
     ("S5_multi_tenant_isolation", scenario_s5_multi_tenant_isolation),
     ("S6_zero_boundary_edges", scenario_s6_zero_credit_and_full_release_edge),
 ]
+
+if (ROOT / "app" / "core" / "budgets.py").exists():
+    SCENARIOS.extend(
+        [
+            ("S7_team_budget_lifecycle_and_alert", scenario_s7_team_budget_lifecycle_and_alert),
+            ("S8_team_budget_concurrent_cap_race", scenario_s8_team_budget_concurrent_cap_race),
+            ("S9_cross_api_team_reservation_integrity", scenario_s9_cross_api_team_reservation_integrity),
+        ]
+    )
 
 
 def run_holdout_suite(min_satisfaction: float = 0.95) -> Dict[str, object]:
