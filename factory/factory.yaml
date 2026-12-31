@@ -102,9 +102,9 @@ riskTiers:
     requiredSatisfaction: 0.95
     notifyHumanSummary: true
   L2:
-    paths: ["app/core/**", "specs/quota-pulse-spec.md"]
+    paths: ["app/core/**", "specs/quota-pulse-spec.md", "specs/adr/**", "factory/**", "mcp-server/**", ".github/**"]
     humanStopGate: true
-    gatePrompt: "核心ドメイン/仕様の変更です。1画面Decision Briefで仕様意図・Z3証明結果・クロスAPI整合性を人間が確認してください。"
+    gatePrompt: "核心ドメイン/仕様/ファクトリー基盤の変更です。1画面Decision Briefで仕様意図・Z3証明結果・クロスAPI整合性を人間が確認してください。"
   L3:
     paths: ["holdout/**", "specs/laws/**", "factory/policies/**"]
     humanStopGate: true

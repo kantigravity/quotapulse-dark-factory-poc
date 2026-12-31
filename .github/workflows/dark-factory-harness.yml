@@ -22,6 +22,9 @@ jobs:
       all_green: ${{ steps.run_harness.outputs.all_green }}
       stop_gate: ${{ steps.run_harness.outputs.stop_gate }}
       blocked: ${{ steps.run_harness.outputs.blocked }}
+      receipt_sha: ${{ steps.run_harness.outputs.receipt_sha }}
+      specialists_passed: ${{ steps.specialist_review.outputs.specialists_passed }}
+      auto_merge_eligible: ${{ steps.specialist_review.outputs.auto_merge_eligible }}
 
     steps:
       - name: Checkout repository
@@ -114,6 +117,16 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh_out:
               gh_out.write(f"specialists_passed={str(spec_rev['passed']).lower()}\n")
               gh_out.write(f"blocked_by={','.join(spec_rev['blocked_by'])}\n")
+              risk = data["risk_assessment"]
+              eligible = (
+                  data["decision"] == "AUTO_MERGE_APPROVED_DARK"
+                  and risk["risk_tier"] in ("L0", "L1")
+                  and bool(data["all_harness_green"])
+                  and not bool(risk["human_stop_gate_required"])
+                  and not bool(risk["agent_write_blocked"])
+                  and bool(spec_rev["passed"])
+              )
+              gh_out.write(f"auto_merge_eligible={str(eligible).lower()}\n")
           PY
           cat receipt-summary.md >> "$GITHUB_STEP_SUMMARY"
         env:
@@ -180,3 +193,55 @@ jobs:
             exit 1
           fi
           echo "All 5 harness stages + 4 parallel specialist reviewers passed."
+
+  dark-auto-merge:
+    name: Dark Auto-Merge (L0/L1 Only)
+    needs: harness
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'pull_request' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.harness.outputs.auto_merge_eligible == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+
+    steps:
+      - name: Squash Auto-Merge Eligible L0/L1 PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pull_number = context.issue.number;
+            const headSha = context.payload.pull_request.head.sha;
+            const tier = "${{ needs.harness.outputs.risk_tier }}";
+            const receipt = "${{ needs.harness.outputs.receipt_sha }}";
+
+            try {
+              const res = await github.rest.pulls.merge({
+                owner,
+                repo,
+                pull_number,
+                merge_method: "squash",
+                sha: headSha,
+              });
+              if (res.data.merged) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: pull_number,
+                  body: `🟢 **Dark Factory Auto-Merged** (\`${tier}\` | Receipt \`${receipt}\` | Commit \`${res.data.sha.slice(0, 8)}\`)\nAll 5 harness stages + 4 parallel specialist reviews passed with zero Human Stop Gate triggers.`,
+                });
+              }
+            } catch (err) {
+              core.warning(`Auto-merge deferred by GitHub branch protection or base drift: ${err.message}`);
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pull_number,
+                body: `⚠️ **Dark Auto-Merge Deferred** (\`${tier}\` | Receipt \`${receipt}\`): ${err.message}`,
+              });
+              core.setFailed(`Dark auto-merge could not complete: ${err.message}`);
+            }

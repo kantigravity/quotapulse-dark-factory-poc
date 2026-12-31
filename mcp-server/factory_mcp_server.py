@@ -59,8 +59,14 @@ def classify_paths(changed_paths: List[str]) -> Dict[str, Any]:
     reasons: List[str] = []
 
     main_forbidden = POLICY.get("mainForbiddenPrefixes", ["explore/"])
+    l2_prefixes = tuple(
+        dict.fromkeys(
+            list(POLICY.get("requireHumanStopGateForPaths", []))
+            + ["app/core/", "specs/quota-pulse-spec.md", "specs/adr/", "factory/", "mcp-server/", ".github/"]
+        )
+    )
     for raw in changed_paths:
-        p = raw.lstrip("./")
+        p = raw[2:] if raw.startswith("./") else raw.lstrip("/")
         if any(p.startswith(pref) for pref in main_forbidden):
             tier = "E_EXPLORE_BLOCKED_ON_MAIN"
             stop_gate = True
@@ -71,7 +77,7 @@ def classify_paths(changed_paths: List[str]) -> Dict[str, Any]:
             stop_gate = True
             blocked = True
             reasons.append(f"FORBIDDEN_BOUNDARY: {p} is agent-immutable (L3)")
-        elif p.startswith("app/core/") or p == "specs/quota-pulse-spec.md":
+        elif any(p == pref or p.startswith(pref) for pref in l2_prefixes):
             if tier not in ("L3", "E_EXPLORE_BLOCKED_ON_MAIN"):
                 tier = "L2"
             stop_gate = True
