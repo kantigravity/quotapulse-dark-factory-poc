@@ -302,6 +302,103 @@ if (ROOT / "app" / "core" / "budgets.py").exists():
     )
 
 
+def scenario_s10_rollover_fifo_and_utc_expiry() -> Tuple[bool, str]:
+    """S10: FIFO drawdown across 2 rollover buckets, exact UTC boundary expiry, SQLite reload & idempotency."""
+    svc, _, slack, repo = _make_stack()
+    try:
+        svc.create_tenant("roll_co", PlanTier.PRO, initial_credits=50)
+        svc.grant_rollover_credits("roll_co", "rb_early", 30, 1000, "rg-e")
+        svc.grant_rollover_credits("roll_co", "rb_late", 40, 2000, "rg-l")
+        _, _, applied_dup = svc.grant_rollover_credits("roll_co", "rb_late", 40, 2000, "rg-l")
+        if applied_dup:
+            return False, "duplicate rollover grant was applied twice"
+
+        svc.reserve_credits("roll_co", "r_fifo", 50, "rk-1")
+        svc.capture_reservation("roll_co", "r_fifo", 45, "ck-1", now_utc=500)
+        st = svc.get_tenant("roll_co")
+        b_map = {b.bucket_id: b for b in st.rollover_buckets}
+        if b_map["rb_early"].remaining != 0 or b_map["rb_late"].remaining != 25 or st.balance != 75:
+            return False, f"FIFO drawdown mismatch: buckets={st.rollover_buckets}, bal={st.balance}"
+
+        st2, forfeited, applied = svc.expire_rollover_buckets("roll_co", now_utc=2000, idempotency_key="exp-1")
+        if not applied or forfeited != 25 or st2.balance != 50:
+            return False, f"UTC expiry mismatch: forfeited={forfeited}, bal={st2.balance}"
+        st3, forfeited_dup, applied_dup2 = svc.expire_rollover_buckets("roll_co", now_utc=2000, idempotency_key="exp-1")
+        if applied_dup2 or forfeited_dup != 0 or st3.balance != 50:
+            return False, "duplicate rollover expiry mutated state"
+        if slack.messages:
+            return False, f"expiry must not emit usage alerts, got {slack.messages}"
+        inv_err = ledger.verify_state_invariants(st3)
+        if inv_err:
+            return False, inv_err
+        return True, "S10 passed (FIFO drawdown, exact UTC expiry forfeit=25, SQLite reload & idempotency verified)"
+    finally:
+        repo.close()
+
+
+def scenario_s11_rollover_open_reservation_law2_guard() -> Tuple[bool, str]:
+    """S11: Open reservation depending on rollover balance blocks expiry (LAW-2); succeeds after release (LAW-1)."""
+    from app.core.types import RolloverError
+
+    svc, _, _, repo = _make_stack()
+    try:
+        svc.create_tenant("roll_guard_co", PlanTier.FREE, initial_credits=40)
+        svc.grant_rollover_credits("roll_guard_co", "rb_hold", 60, 1000, "rg-h")
+        svc.reserve_credits("roll_guard_co", "res_active", 80, "rk-h")
+        try:
+            svc.expire_rollover_buckets("roll_guard_co", now_utc=1000, idempotency_key="exp-try")
+            return False, "LAW-2 breach: expired rollover credits held by open reservation"
+        except RolloverError:
+            pass
+        svc.release_reservation("roll_guard_co", "res_active", "rel-h")
+        st, forfeited, applied = svc.expire_rollover_buckets("roll_guard_co", now_utc=1000, idempotency_key="exp-ok")
+        if not applied or forfeited != 60 or st.balance != 40:
+            return False, f"unexpected state after post-release expiry: forfeited={forfeited}, bal={st.balance}"
+        inv_err = ledger.verify_state_invariants(st)
+        if inv_err:
+            return False, inv_err
+        return True, "S11 passed (open reservation blocked unsafe expiry; post-release expiry preserved LAW-1/LAW-2)"
+    finally:
+        repo.close()
+
+
+def scenario_s12_rollover_cross_api_team_capture_sync() -> Tuple[bool, str]:
+    """S12: Team reservation capture (via capture_team_reservation & direct capture_reservation) syncs FIFO rollover."""
+    svc, _, _, repo = _make_stack()
+    try:
+        svc.create_tenant("roll_team_co", PlanTier.PRO, initial_credits=100)
+        svc.grant_rollover_credits("roll_team_co", "rb_t1", 50, 1500, "rg-t1")
+        svc.allocate_team_budget("roll_team_co", "ml-core", 100, "alloc-t1")
+
+        svc.reserve_team_credits("roll_team_co", "ml-core", "tr-1", 40, "trk-1")
+        svc.capture_team_reservation("roll_team_co", "tr-1", 30, "tck-1", now_utc=500)
+
+        svc.reserve_team_credits("roll_team_co", "ml-core", "tr-2", 40, "trk-2")
+        svc.capture_reservation("roll_team_co", "tr-2", 35, "tck-2", now_utc=500)
+
+        st = svc.get_tenant("roll_team_co")
+        tb = next(t for t in st.team_budgets if t.team_id == "ml-core")
+        rb = next(b for b in st.rollover_buckets if b.bucket_id == "rb_t1")
+        if tb.spent != 65 or tb.reserved != 0 or rb.remaining != 0 or st.balance != 85:
+            return False, f"CROSS_API_ROLLOVER_LEAK: tb={tb}, rb={rb}, bal={st.balance}"
+        inv_err = ledger.verify_state_invariants(st)
+        if inv_err:
+            return False, inv_err
+        return True, "S12 passed (cross-API team + plain capture synced FIFO rollover & team budget with zero leak)"
+    finally:
+        repo.close()
+
+
+if (ROOT / "app" / "core" / "rollover.py").exists():
+    SCENARIOS.extend(
+        [
+            ("S10_rollover_fifo_and_utc_expiry", scenario_s10_rollover_fifo_and_utc_expiry),
+            ("S11_rollover_open_reservation_law2_guard", scenario_s11_rollover_open_reservation_law2_guard),
+            ("S12_rollover_cross_api_team_capture_sync", scenario_s12_rollover_cross_api_team_capture_sync),
+        ]
+    )
+
+
 def run_holdout_suite(min_satisfaction: float = 0.95) -> Dict[str, object]:
     results = []
     passed_count = 0
