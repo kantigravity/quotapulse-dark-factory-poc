@@ -75,3 +75,5 @@
 | **`EX10`** | **F3（非実行 Holdout シード）** | `app/shell/service.py` の AST シグネチャ抽出から生成された `holdout_scenarios_l2.py`（3シナリオ）が、マージ済み PR #15 の実 `QuotaPulseService` に対してそのまま実行でき **3/3 PASS (`satisfaction=1.0`)**（**PASS**） |
 | **`EX11`** | **ゴールデン比較＆短絡制御** | `experiments/fixtures/exp-credit-rollover` に対する定量比較: Layer 1（Z3 Meta-Audit=FAIL・Holdout非実行）vs Layer 2（`tautology_free=True`, `vacuity_checked=True`, 実行可能 Holdout 3/3、`0.2 ms`）。さらに Layer 1 失敗時は Layer 2 を短絡し **0 トークン消費** を証明（**PASS**） |
 
+> **Level 4.5 運用補足（PR #17 適用済み）**: L0/L1 PR は 2-Job CI（`5-Stage Harness & Risk Gate` → `Dark Auto-Merge (L0/L1 Only)`）により 0 承認で自動 Squash マージされ、L2（`app/core/`・`specs/`・`factory/`・`mcp-server/`・`.github/`）および L3 保護領域は自動マージをスキップして人間確認ゲートで停止する。
+
