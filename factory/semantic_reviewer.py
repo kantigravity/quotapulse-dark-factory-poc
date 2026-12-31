@@ -99,7 +99,7 @@ class SpecContractSemanticBackend:
         )
 
         for raw in changed_paths:
-            norm = raw.lstrip("./")
+            norm = raw[2:] if raw.startswith("./") else raw.lstrip("/")
             if norm.startswith("experiments/"):
                 continue
             p = repo_root / norm
@@ -229,7 +229,8 @@ class OpenAICompatibleLLMBackend:
         t0 = time.perf_counter()
         snippets = []
         for raw in changed_paths[:5]:
-            p = repo_root / raw.lstrip("./")
+            norm = raw[2:] if raw.startswith("./") else raw.lstrip("/")
+            p = repo_root / norm
             if p.is_file():
                 snippets.append(f"### {raw}\n{p.read_text(encoding='utf-8')[:4000]}")
         prompt = (

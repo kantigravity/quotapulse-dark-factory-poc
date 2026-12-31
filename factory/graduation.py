@@ -409,7 +409,7 @@ def graduate_bundle(
     nlspec_patch = _build_nlspec_patch(exp_id, title, mode, functional, decisions, invariants)
 
     if mode == "feature_1_to_10":
-        spec_file = existing_spec_path or (rroot / "specs" / "quota-pulse-spec.md")
+        spec_file = existing_spec_path or spec_linter.default_spec_path(rroot)
         base_spec = spec_file.read_text(encoding="utf-8") if spec_file.is_file() else ""
         candidate_full_spec = (base_spec.rstrip() + "\n\n" + nlspec_patch).strip() + "\n"
     else:

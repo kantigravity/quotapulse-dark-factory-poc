@@ -75,7 +75,7 @@ def _resolve_python_targets(
     if changed_paths:
         files = []
         for raw in changed_paths:
-            norm = raw.lstrip("./")
+            norm = raw[2:] if raw.startswith("./") else raw.lstrip("/")
             if any(norm.startswith(pref) for pref in exclude_prefixes):
                 continue
             p = ROOT / norm

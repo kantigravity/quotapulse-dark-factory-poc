@@ -52,21 +52,50 @@ TOOLS: List[Dict[str, Any]] = [
 ]
 
 
+def _load_factory_project_paths() -> Dict[str, str]:
+    """Read active project paths from factory/factory.yaml (supports QuotaPulse & standalone projects)."""
+    defaults = {
+        "coreDir": "app/core",
+        "shellDir": "app/shell",
+        "specPath": "specs/quota-pulse-spec.md",
+    }
+    yaml_path = ROOT / "factory" / "factory.yaml"
+    if not yaml_path.is_file():
+        return defaults
+    try:
+        import yaml  # type: ignore
+
+        raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+        proj = raw.get("project") or {}
+        for key in defaults:
+            if proj.get(key):
+                defaults[key] = str(proj[key]).strip().rstrip("/")
+    except Exception:
+        pass
+    return defaults
+
+
 def classify_paths(changed_paths: List[str]) -> Dict[str, Any]:
     tier = "L0"
     stop_gate = False
     blocked = False
     reasons: List[str] = []
 
+    proj = _load_factory_project_paths()
+    core_prefix = proj["coreDir"].rstrip("/") + "/"
+    shell_prefix = proj["shellDir"].rstrip("/") + "/"
+    spec_path = proj["specPath"]
+
     main_forbidden = POLICY.get("mainForbiddenPrefixes", ["explore/"])
     l2_prefixes = tuple(
         dict.fromkeys(
             list(POLICY.get("requireHumanStopGateForPaths", []))
-            + ["app/core/", "specs/quota-pulse-spec.md", "specs/adr/", "factory/", "mcp-server/", ".github/"]
+            + [core_prefix, spec_path, "specs/adr/", "factory/", "mcp-server/", ".github/", "CODEOWNERS"]
         )
     )
     for raw in changed_paths:
         p = raw[2:] if raw.startswith("./") else raw.lstrip("/")
+        is_nlspec_file = p.startswith("specs/") and p.endswith("-spec.md")
         if any(p.startswith(pref) for pref in main_forbidden):
             tier = "E_EXPLORE_BLOCKED_ON_MAIN"
             stop_gate = True
@@ -77,12 +106,12 @@ def classify_paths(changed_paths: List[str]) -> Dict[str, Any]:
             stop_gate = True
             blocked = True
             reasons.append(f"FORBIDDEN_BOUNDARY: {p} is agent-immutable (L3)")
-        elif any(p == pref or p.startswith(pref) for pref in l2_prefixes):
+        elif is_nlspec_file or any(p == pref or p.startswith(pref) for pref in l2_prefixes):
             if tier not in ("L3", "E_EXPLORE_BLOCKED_ON_MAIN"):
                 tier = "L2"
             stop_gate = True
             reasons.append(f"HIGH_RISK_DOMAIN: {p} requires Human Stop Gate (L2)")
-        elif p.startswith("app/shell/"):
+        elif p.startswith(shell_prefix):
             if tier == "L0":
                 tier = "L1"
             reasons.append(f"STANDARD_FEATURE: {p} (L1, async summary)")
