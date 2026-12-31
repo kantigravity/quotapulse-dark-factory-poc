@@ -162,29 +162,34 @@ p.write_text(src.replace(old, new, 1))
 
 
 def test_mq4_non_overlapping_additive_arch_budget_collision_caught(tmp_path: Path) -> None:
-    """MQ4: Top + Bottom non-overlapping 3-line additions to ledger.py (399+399 -> 402/400)."""
+    """MQ4: Top + Bottom non-overlapping additions each <=400 lines individually, but combined >400 lines."""
+    current_lines = len((ROOT / "app" / "core" / "ledger.py").read_text(encoding="utf-8").splitlines())
+    pad = max(3, (400 - current_lines) // 2 + 2)
+    assert current_lines + pad <= 400 < current_lines + (2 * pad)
+    top_block = "".join(f"# parallel-worker-top-{i}\\n" for i in range(1, pad + 1))
+    bot_block = "\\n" + "".join(f"# parallel-worker-bot-{i}\\n" for i in range(1, pad + 1))
     tasks = [
         merge_queue.QueueTask(
             task_id="TASK-TOP",
-            description="Add 3-line pure helper note near top of app/core/ledger.py (399/400)",
+            description=f"Add {pad}-line pure helper note near top of app/core/ledger.py ({current_lines + pad}/400)",
             priority=10,
-            worker_cmd="""python3 -c '
+            worker_cmd=f"""python3 -c '
 import pathlib
 p = pathlib.Path("app/core/ledger.py")
 src = p.read_text()
 marker = "from __future__ import annotations\\n"
 assert marker in src
-p.write_text(src.replace(marker, marker + "# parallel-worker-top-1\\n# parallel-worker-top-2\\n# parallel-worker-top-3\\n", 1))
+p.write_text(src.replace(marker, marker + "{top_block}", 1))
 '""",
         ),
         merge_queue.QueueTask(
             task_id="TASK-BOT",
-            description="Add 3-line pure helper note at bottom of app/core/ledger.py (399/400)",
+            description=f"Add {pad}-line pure helper note at bottom of app/core/ledger.py ({current_lines + pad}/400)",
             priority=20,
-            worker_cmd="""python3 -c '
+            worker_cmd=f"""python3 -c '
 import pathlib
 p = pathlib.Path("app/core/ledger.py")
-p.write_text(p.read_text() + "\\n# parallel-worker-bot-1\\n# parallel-worker-bot-2\\n# parallel-worker-bot-3\\n")
+p.write_text(p.read_text() + "{bot_block}")
 '""",
         ),
     ]

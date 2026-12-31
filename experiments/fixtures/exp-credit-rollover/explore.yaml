@@ -1,0 +1,16 @@
+apiVersion: openfactory.dev/v0.2-explore
+kind: ExplorationBundle
+metadata:
+  id: exp-credit-rollover
+  title: Credit Rollover & Expiration
+  mode: feature_1_to_10
+  created_at: '2026-12-31'
+  ttl_days: 14
+  status: active
+  owner: kantigravity
+factoryFit:
+  expected_monthly_dark_prs: 36
+  expected_service_count: 3
+  monthly_incident_avoidance_usd: 600
+  has_critical_invariants: true
+  kill_criteria_triggered: false

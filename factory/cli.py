@@ -733,6 +733,7 @@ def cmd_graduate(args: argparse.Namespace) -> int:
         repo_root=ROOT,
         out_dir=out_dir,
         override_fit_reason=args.override_fit,
+        deep_distill=getattr(args, "deep_distill", False),
     )
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -754,7 +755,7 @@ def main() -> None:
 
     p_ver = sub.add_parser("verify-all", help="[Bootstrap] Run full third-party verification suite (doctor + lint + blueprint + sandbox + experiments)")
     p_ver.add_argument("--skip-experiments", action="store_true")
-    p_ver.add_argument("--full", action="store_true", help="Run all 35 empirical checks (E1-E7, T1-T5, SD1-SD6, MQ1-MQ5, C1-C5, EX1-EX7)")
+    p_ver.add_argument("--full", action="store_true", help="Run all 39 empirical checks (E1-E7, T1-T5, SD1-SD6, MQ1-MQ5, C1-C5, EX1-EX11)")
     p_ver.set_defaults(func=cmd_verify_all)
 
     p_new = sub.add_parser("new-project", help="[Bootstrap] Scaffold a standalone Dark Factory + custom verification project")
@@ -804,6 +805,7 @@ def main() -> None:
     p_grad.add_argument("--from", dest="source", required=True, help="Exploration ID or path (in-repo explore/<id> or external 0->1 dir)")
     p_grad.add_argument("--out", default=None, help="Optional staging directory (defaults to .factory-runs/graduation/<exp-id>)")
     p_grad.add_argument("--override-fit", default=None, help="Rationale to override THIN_SHIP economic verdict")
+    p_grad.add_argument("--deep-distill", action="store_true", help="Also run Layer 2 synthesizer + Z3 Tautology/Vacuity Meta-Checker + executable Holdout generator")
     p_grad.add_argument("--json", action="store_true")
     p_grad.set_defaults(func=cmd_graduate)
 

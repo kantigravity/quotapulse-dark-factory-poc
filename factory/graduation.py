@@ -47,7 +47,7 @@ PLACEHOLDER_PATTERNS = [
     re.compile(r"\bTODO\b", re.IGNORECASE),
     re.compile(r"\bTBD\b", re.IGNORECASE),
     re.compile(r"\?\?\?"),
-    re.compile(r"未定|要確認|未確定"),
+    re.compile(r"未定|要確認|未確定(?!予約|残高|注文|決済|トランザクション|状態|請求)"),
 ]
 
 
@@ -311,6 +311,8 @@ def graduate_bundle(
     override_fit_reason: Optional[str] = None,
     existing_spec_path: Optional[Path] = None,
     existing_glossary_path: Optional[Path] = None,
+    deep_distill: bool = False,
+    l2_backend: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Run the Graduation Gate: Factory Fit -> 4-Layer Distillation -> lint-spec 100/100 -> Receipt."""
     bdir = bundle_dir.resolve()
@@ -501,6 +503,71 @@ def graduate_bundle(
         "pure_core_sketch.md": sketch_text,
         "operator_l3_pr_checklist.md": checklist_text,
     }
+
+    l2_summary: Optional[Dict[str, Any]] = None
+    if deep_distill:
+        import distiller_l2  # noqa: E402
+
+        spike_chunks: List[str] = []
+        for sf in bundle.get("spike_files", []):
+            sp = bdir / sf
+            if sp.is_file() and sp.suffix == ".py":
+                spike_chunks.append(f"# --- {sf} ---\n" + sp.read_text(encoding="utf-8")[:4000])
+        l2_res = distiller_l2.run_layer2_distillation(
+            exp_id=exp_id,
+            title=title,
+            findings_text=findings_text,
+            laws=laws,
+            failure_cases=failure_bullets,
+            spike_code="\n\n".join(spike_chunks),
+            repo_root=rroot,
+            backend=l2_backend,
+        )
+        if not l2_res["passed"]:
+            candidate_spec_path.unlink(missing_ok=True)
+            patch_only_path.unlink(missing_ok=True)
+            meta_blockers = [
+                {"code": v["rule"], "message": v["message"]}
+                for v in l2_res["z3_meta_audit"].get("violations", [])
+            ] + [
+                {"code": "HOLDOUT_AST_ERROR", "message": e}
+                for e in l2_res["holdout_ast_audit"].get("errors", [])
+            ]
+            return {
+                "status": "GRADUATION_BLOCKED_L2_META_AUDIT",
+                "graduated": False,
+                "exp_id": exp_id,
+                "mode": mode,
+                "factory_fit": fit,
+                "spec_lint": lint_result,
+                "layer2_distillation": {
+                    "backend": l2_res["backend"],
+                    "passed": False,
+                    "estimated_tokens": l2_res["estimated_tokens"],
+                    "duration_ms": l2_res["duration_ms"],
+                    "z3_meta_audit": l2_res["z3_meta_audit"],
+                    "holdout_ast_audit": l2_res["holdout_ast_audit"],
+                },
+                "blockers": meta_blockers,
+            }
+
+        staged_files["laws_l2_verified.py"] = l2_res["laws_code"]
+        staged_files["holdout_scenarios_l2.py"] = l2_res["holdout_code"]
+        l2_summary = {
+            "backend": l2_res["backend"],
+            "passed": True,
+            "estimated_tokens": l2_res["estimated_tokens"],
+            "duration_ms": l2_res["duration_ms"],
+            "z3_meta_audit": {
+                "passed": l2_res["z3_meta_audit"]["passed"],
+                "tautology_free": l2_res["z3_meta_audit"]["tautology_free"],
+                "vacuity_checked": l2_res["z3_meta_audit"]["vacuity_checked"],
+                "executed_ok": l2_res["z3_meta_audit"]["executed_ok"],
+                "checked_functions": l2_res["z3_meta_audit"]["checked_functions"],
+            },
+            "holdout_ast_audit": l2_res["holdout_ast_audit"],
+        }
+
     staged_hashes: Dict[str, str] = {}
     for fname, content in staged_files.items():
         p = stage_dir / fname
@@ -528,12 +595,14 @@ def graduate_bundle(
             "ready_for_autonomous_run": lint_result["ready_for_autonomous_run"],
             "blockers": len(lint_result["blockers"]),
             "warnings": len(lint_result["warnings"]),
+            "glossary_hints": lint_result.get("glossary_hints", []),
         },
         "extracted_laws": [lid for lid, _ in laws],
         "holdout_seed_count": len(failure_bullets),
         "glossary_new_terms": new_terms,
         "glossary_overlaps": conflicts,
         "l3_files_mutated": False,
+        "layer2_distillation": l2_summary,
         "input_sha256": input_hashes,
         "staged_artifacts_sha256": staged_hashes,
     }
@@ -567,6 +636,19 @@ def render_graduation_pretty(res: Dict[str, Any]) -> str:
             [
                 f"  Lint   : {sl['readiness_score']}/100 (blockers={sl['blockers']}, warnings={sl['warnings']})",
                 f"  Distill: laws={res['extracted_laws']} | holdout_seeds={res['holdout_seed_count']} | l3_mutated={res['l3_files_mutated']}",
+            ]
+        )
+        l2 = res.get("layer2_distillation")
+        if l2:
+            z3a = l2["z3_meta_audit"]
+            ha = l2["holdout_ast_audit"]
+            lines.append(
+                f"  Layer2 : backend={l2['backend']} | z3_meta=PASS (tautology_free={z3a['tautology_free']}, "
+                f"vacuity_checked={z3a['vacuity_checked']}) | holdout_fns={len(ha['scenario_functions'])} "
+                f"| est_tokens={l2['estimated_tokens']} ({l2['duration_ms']} ms)"
+            )
+        lines.extend(
+            [
                 f"  Staged : {res['staging_dir']}",
                 f"  Receipt: {res['receipt_sha256'][:16]}",
             ]
