@@ -92,7 +92,7 @@ def test_codeowners_and_setup_github_enforce_level45_split() -> None:
         check=True,
     )
     json_start = proc.stdout.find("{")
-    payload = json.loads(proc.stdout[json_start:])
+    payload, _ = json.JSONDecoder().raw_decode(proc.stdout[json_start:])
     reviews = payload["required_pull_request_reviews"]
     assert reviews["required_approving_review_count"] == 0
     assert reviews["require_code_owner_reviews"] is True

@@ -47,6 +47,7 @@ def generate_custom_project(
         "factory/policies",
         "factory/hooks",
         "factory/runner",
+        "factory/templates",
         "mcp-server",
         "specs/laws",
         "dtu",
@@ -78,6 +79,9 @@ def generate_custom_project(
         "factory/project_generator.py",
         "factory/runner/factory_runner.py",
         "factory/hooks/pre-commit-gate.sh",
+        "factory/templates/mcp.json.example",
+        "factory/templates/incident.example.json",
+        "factory/templates/queue-manifest.example.json",
         "mcp-server/factory_mcp_server.py",
         ".github/workflows/dark-factory-harness.yml",
     ]
@@ -156,6 +160,14 @@ exploration:
   defaultTtlDays: 14
   mainForbiddenPrefixes:
     - "explore/"
+
+# Customize these 3 L2 Decision Brief questions for {app_name}'s domain rules
+reviewQuestions:
+  domainTitle: "人間のみが判断できる3つの問い（{app_name} の業務仕様意図を確認）"
+  domainItems:
+    - "**仕様の曖昧性**: 境界値・状態遷移・例外ポリシーに未決事項や意図しない解釈はないか？"
+    - "**クロスAPI整合性**: 新規/変更ロジックが既存 API と併用されたときに業務的な違和感や状態リークを生まないか？"
+    - "**不変条件との整合性**: `LAW-*` の前提緩和やテナント分離・権限範囲の意図しない拡大は含まれていないか？"
 """,
         encoding="utf-8",
     )

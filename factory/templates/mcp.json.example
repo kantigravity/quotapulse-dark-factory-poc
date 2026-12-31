@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "dark-factory": {
+      "command": ".venv/bin/python3",
+      "args": ["mcp-server/factory_mcp_server.py"],
+      "description": "Least-privilege Dark Factory MCP Server (exposes read_spec, classify_risk_tier, list_dtu_capabilities; denies holdout/ & factory/policies/)"
+    }
+  }
+}

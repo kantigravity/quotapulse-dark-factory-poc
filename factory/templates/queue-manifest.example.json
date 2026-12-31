@@ -1,0 +1,20 @@
+{
+  "tasks": [
+    {
+      "task_id": "task-shell-1",
+      "description": "Update non-core shell logging helper (L1)",
+      "worker_cmd": "python3 -c 'print(\"replace with your coding worker command\")'",
+      "priority": 100,
+      "mode": "auto",
+      "timeout_seconds": 60
+    },
+    {
+      "task_id": "task-docs-2",
+      "description": "Update API usage documentation (L0)",
+      "worker_cmd": "python3 -c 'print(\"replace with your coding worker command\")'",
+      "priority": 200,
+      "mode": "auto",
+      "timeout_seconds": 60
+    }
+  ]
+}

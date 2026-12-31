@@ -252,7 +252,13 @@ def main() -> None:
         "experiments": experiments,
         "E7_harness_tax": harness_tax,
     }
-    out_path = ROOT / "experiments" / "results.json"
+    out_arg: str | None = None
+    if "--out" in sys.argv:
+        idx = sys.argv.index("--out")
+        if idx + 1 < len(sys.argv):
+            out_arg = sys.argv[idx + 1]
+    out_path = Path(out_arg) if out_arg else (ROOT / "experiments" / "results.json")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(output, ensure_ascii=False, indent=2))
 
