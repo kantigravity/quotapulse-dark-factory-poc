@@ -161,8 +161,8 @@ def test_ux4_factory_yaml_customizes_non_billing_domain_decision_brief(tmp_path:
     fy.write_text(
         fy.read_text(encoding="utf-8")
         .replace(
-            "境界値・状態遷移・例外ポリシーに未決事項や意図しない解釈はないか？",
-            "RBAC ロール継承と権限エスカレーション禁止ルールに抜け漏れはないか？",
+            "境界値・状態遷移・例外ポリシーの決定値は、実際の利用規約や業務期待と一致しているか？",
+            "RBAC ロール継承と権限エスカレーション禁止ルールは、顧客セキュリティ契約と一致しているか？",
         ),
         encoding="utf-8",
     )
@@ -185,7 +185,7 @@ def test_ux4_factory_yaml_customizes_non_billing_domain_decision_brief(tmp_path:
         text=True,
         check=True,
     ).stdout
-    assert "ファクトリー基盤・ガバナンス境界" in gov_brief
+    assert "組織統治と運用 ROI" in gov_brief
 
 
 def test_ux5_persona_help_templates_and_setup_github_workflow_perms(tmp_path: Path) -> None:

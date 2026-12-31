@@ -108,7 +108,7 @@ def test_cp1_standalone_starter_project_full_governance_and_ci_parity(tmp_path: 
         text=True,
         check=True,
     ).stdout
-    assert "ファクトリー基盤・ガバナンス境界" in gov_brief
+    assert "組織統治と運用 ROI" in gov_brief
     assert "課金丸め規則" not in gov_brief
 
     spec_brief = subprocess.run(
@@ -119,7 +119,7 @@ def test_cp1_standalone_starter_project_full_governance_and_ci_parity(tmp_path: 
         check=True,
     ).stdout
     assert "AWAITING_HUMAN_STOP_GATE" in spec_brief
-    assert "業務仕様意図を確認" in spec_brief
+    assert "業務意図・顧客契約を確認" in spec_brief
 
     # 5. Full standalone `verify-all` passes (Doctor + Lint + Blueprint + Hybrid Semantic + Sandbox)
     verify = subprocess.run(

@@ -142,34 +142,81 @@ def test_decision_brief_questions_are_context_aware() -> None:
             },
         }
 
-    # 1. Governance / Factory / CI PR -> NO billing/refund boilerplate!
+    # 1. Governance / Factory / CI PR -> strictly human-only governance/ROI questions (NO billing, NO mechanical checks)
     gov_brief = factory_runner.render_decision_brief(
         _fake_data(["factory/cli.py", ".github/workflows/dark-factory-harness.yml", "mcp-server/factory_mcp_server.py"], "L2")
     )
     assert "課金丸め規則" not in gov_brief
     assert "返金方針" not in gov_brief
-    assert "自動マージ条件" in gov_brief
-    assert "`holdout/` 遮断" in gov_brief
+    assert "横展開整合性" not in gov_brief
+    assert "統治方針とリスク許容度" in gov_brief
+    assert "人的迂回リスク" in gov_brief
+    assert "複雑性と横展開 ROI" in gov_brief
 
-    # 2. Operator L3 Sealed Harness PR -> Z3/Holdout/manifest/2-stage separation questions
+    # 2. Operator L3 Sealed Harness PR -> strictly human-only reality/tradeoff questions (NO 2-stage mix or manifest nagging!)
     l3_brief = factory_runner.render_decision_brief(
         _fake_data(["holdout/scenarios.py", "specs/laws/credit_ledger_laws.py", "holdout/manifest.sha256"], "L3", actor="operator")
     )
     assert "課金丸め規則" not in l3_brief
-    assert "manifest.sha256" in l3_brief
-    assert "2段階パイプライン分離" in l3_brief
+    assert "2段階パイプライン分離" not in l3_brief
+    assert "現実リスクの代表性" in l3_brief
+    assert "境界変更の運用上の正当性" in l3_brief
+    assert "抜け道・過剰制約の設計バランス" in l3_brief
+    # And the mechanically verified table explicitly states both L3<->app/ separation & Z3 meta-audit
+    assert "L3↔`app/` 2段階分離遵守" in l3_brief
+    assert "Z3恒真/空虚メタ監査" in l3_brief
 
-    # 3. Domain Core / NLSpec PR -> Domain billing/cross-API/LAW questions
+    # 3. Domain Core / NLSpec PR -> human-only contract/UX/backward-compat questions
     dom_brief = factory_runner.render_decision_brief(
         _fake_data(["app/core/rollover.py", "specs/quota-pulse-spec.md"], "L2")
     )
-    assert "課金丸め規則" in dom_brief
-    assert "クロスAPI整合性" in dom_brief
+    assert "顧客契約・法務との合致" in dom_brief
+    assert "既存機能との業務フロー違和感" in dom_brief
+    assert "外部契約と後方互換性" in dom_brief
 
-    # 4. Mixed Domain + Factory PR -> Combined review questions
+    # 4. Mixed Domain + Factory PR -> Combined human-only review questions
     mix_brief = factory_runner.render_decision_brief(
         _fake_data(["app/core/rollover.py", "factory/cli.py"], "L2")
     )
     assert "複合変更" in mix_brief
-    assert "責務分離の妥当性" in mix_brief
+    assert "原則の特例化チェック" in mix_brief
+    assert "同時マージの合理的理由" in mix_brief
+
+
+def test_operator_l3_app_mix_and_z3_formal_meta_audit_mechanically_enforced() -> None:
+    """Mechanically enforce 2-stage L3<->app/ pipeline separation and Z3 tautology/vacuity meta-audit."""
+    sys.path.insert(0, str(ROOT / "factory" / "runner"))
+    import factory_runner  # noqa: E402
+
+    # 1. Mixing L3 holdout/laws + app/ MUST fail boundary stage even in operator mode!
+    ok_mix, detail_mix = factory_runner.stage_boundary(
+        changed_paths=["holdout/scenarios.py", "app/core/ledger.py"],
+        actor="operator",
+    )
+    assert ok_mix is False
+    assert any("OPERATOR_L3_APP_MIX_VIOLATION" in v for v in detail_mix["violations"])
+
+    # Pure L3 operator PR (no app/) MUST still pass boundary stage
+    ok_pure_l3, detail_pure = factory_runner.stage_boundary(
+        changed_paths=["holdout/scenarios.py", "specs/laws/credit_ledger_laws.py"],
+        actor="operator",
+    )
+    assert ok_pure_l3 is True, detail_pure
+
+    # 2. Z3 formal meta-audit passes on real credit_ledger_laws.py and catches cheats
+    real_code = (ROOT / "specs" / "laws" / "credit_ledger_laws.py").read_text(encoding="utf-8")
+    assert factory_runner.audit_formal_script_integrity(real_code) == []
+
+    cheat_trivial = "from z3 import Int, Solver, unsat\ns = Solver()\nx = Int('x')\ns.add(x >= 0, x < 0)\nassert s.check() == unsat\n"
+    assert any("Z3_META_TRIVIAL_CONTRADICTION" in v for v in factory_runner.audit_formal_script_integrity(cheat_trivial))
+
+    cheat_vacuous = "from z3 import Implies, Int, Solver, unsat\ns = Solver()\nImplies(False, Int('x') > 0)\n"
+    assert any("Z3_META_VACUOUS" in v for v in factory_runner.audit_formal_script_integrity(cheat_vacuous))
+
+    cheat_tautology = "from z3 import Implies, Int, Solver, unsat\ns = Solver()\nImplies(Int('x') > 0, True)\n"
+    assert any("Z3_META_TAUTOLOGY" in v for v in factory_runner.audit_formal_script_integrity(cheat_tautology))
+
+    cheat_placeholder = "# TODO(Operator-L3): fill in\nfrom z3 import Solver, unsat\ns = Solver()\n"
+    assert any("Z3_META_PLACEHOLDER" in v for v in factory_runner.audit_formal_script_integrity(cheat_placeholder))
+
 

@@ -214,8 +214,8 @@ git add explore/my-idea && git commit -m "explore(my-idea): spike findings"
 | `app/core/**`, `specs/*-spec.md`, `factory/`, `mcp-server/`, `.github/` | **L2** | 自動マージを停止し、**文脈適応型 Decision Brief** を自動投稿 | コード 1 行ずつ読まず、**「3つの問い」だけ** を確認して Approve & Merge |
 | `holdout/`, `specs/laws/`, `factory/policies/`, `factory/hooks/` | **L3** | エージェント PR は **即ブロック** | 運営者 L3 PR（`operator:harness-change`）へ分離 |
 
-L2 Decision Brief の「3つの問い」は変更カテゴリに応じて自動切替されます：
-- **ドメインコア / NLSpec**: `factory.yaml` の `reviewQuestions`（既定は業務仕様曖昧性・クロス API 整合性・`LAW-*` 整合性）
-- **ファクトリー基盤・ガバナンス**: リスク境界/自動マージ条件の緩み・`holdout/` 隔離維持・横展開整合性
-- **Operator L3**: Z3 恒真化/Holdout 基準緩和・`manifest.sha256` 再封印正当性・2段階パイプライン分離
-- **複合変更（ドメイン＋基盤）**: 業務仕様・隔離境界・同一 PR に含める責務分離の妥当性
+L2/L3 Decision Brief の「3つの問い」は **機械で検査できる項目（L3↔`app/` 2段階分離・Z3 恒真/空虚化・`holdout/` 隔離・横展開整合性など）をすべてハーネス側へ昇格済み** で、変更カテゴリに応じて **本当に人間しか判断できない価値判断だけ** を自動切替します：
+- **ドメインコア / NLSpec**: `factory.yaml` の `reviewQuestions`（顧客契約・法務との合致、既存機能との業務フロー違和感、外部契約・後方互換性）
+- **ファクトリー基盤・ガバナンス**: 組織のリスク許容度と自律度の線引き、人的迂回を招く過剰摩擦の有無、複雑性に対する横展開・保守 ROI
+- **Operator L3**: 現実リスクの代表性（法則・シナリオの妥当性）、境界変更の運用上の正当性、AI ワーカーに対する抜け道／過剰制約バランス
+- **複合変更（ドメイン＋基盤）**: 顧客期待との一致、個別プロダクト都合による原則の特例化チェック、同時マージの合理的理由

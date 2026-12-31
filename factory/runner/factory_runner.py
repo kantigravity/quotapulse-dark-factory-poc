@@ -108,14 +108,19 @@ def stage_boundary(
 
     if changed_paths:
         main_forbidden = policy.get("mainForbiddenPrefixes", ["explore/"])
+        l3_touched: List[str] = []
+        app_touched: List[str] = []
         for raw in changed_paths:
             p = raw[2:] if raw.startswith("./") else raw.lstrip("/")
+            if p.startswith("app/"):
+                app_touched.append(p)
             if any(p.startswith(pref) for pref in main_forbidden):
                 violations.append(
                     f"EXPLORE_ARTIFACT_ON_MAIN: '{p}' belongs to disposable Exploration Studio and cannot merge to main "
                     f"(run `./factory-ctl graduate --from <bundle>` to distill specs/laws/holdout instead)"
                 )
             elif any(p.startswith(pref) for pref in policy["agentForbiddenWritePrefixes"]):
+                l3_touched.append(p)
                 if actor == "operator":
                     operator_notes.append(
                         f"OPERATOR_L3_CHANGE: '{p}' modified in audited operator mode (requires L3 CODEOWNERS sign-off)"
@@ -125,6 +130,12 @@ def stage_boundary(
                         f"BOUNDARY_VIOLATION: agent attempted write to protected path '{p}' "
                         f"(if you are a platform operator updating harness/laws, separate L3 changes into a dedicated Operator PR)"
                     )
+        if l3_touched and app_touched:
+            violations.append(
+                f"OPERATOR_L3_APP_MIX_VIOLATION: L3 harness files ({', '.join(l3_touched[:3])}) "
+                f"cannot be mixed with product implementation ({', '.join(app_touched[:3])}) in the same PR "
+                f"(enforce 2-stage pipeline: merge Operator L3 PR first, then product PR)."
+            )
 
     return len(violations) == 0, {
         "actor": actor,
@@ -188,14 +199,91 @@ def _run_subprocess(cmd: List[str]) -> Tuple[int, str, str, float]:
     return proc.returncode, proc.stdout, proc.stderr, dt_ms
 
 
+def audit_formal_script_integrity(code: str) -> List[str]:
+    """Deterministic Z3 meta-audit on formal laws scripts (blocks placeholders, tautologies, vacuous proofs)."""
+    violations: List[str] = []
+    if "TODO(Operator-L3)" in code:
+        violations.append("Z3_META_PLACEHOLDER: unfinished `TODO(Operator-L3)` placeholder in formal laws script")
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        return [f"Z3_META_SYNTAX: SyntaxError L{exc.lineno}: {exc.msg}"]
+
+    has_solver = False
+    has_unsat = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "unsat":
+            has_unsat = True
+        if isinstance(node, ast.Call):
+            fn = node.func
+            if isinstance(fn, ast.Name) and fn.id == "Solver":
+                has_solver = True
+            elif isinstance(fn, ast.Attribute) and fn.attr == "Solver":
+                has_solver = True
+
+            # Reject trivial contradictions: s.add(False) or s.add(x >= 0, x < 0)
+            if isinstance(fn, ast.Attribute) and fn.attr == "add":
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant) and arg.value is False:
+                        violations.append(
+                            f"Z3_META_TRIVIAL_CONTRADICTION: L{node.lineno} `add(False)` makes proof trivially UNSAT"
+                        )
+                if len(node.args) == 2 and all(isinstance(a, ast.Compare) for a in node.args):
+                    c1, c2 = node.args[0], node.args[1]
+                    if (
+                        isinstance(c1, ast.Compare)
+                        and isinstance(c2, ast.Compare)
+                        and isinstance(c1.left, ast.Name)
+                        and isinstance(c2.left, ast.Name)
+                        and c1.left.id == c2.left.id
+                        and len(c1.ops) == 1
+                        and len(c2.ops) == 1
+                        and {type(c1.ops[0]), type(c2.ops[0])}
+                        in ({ast.GtE, ast.Lt}, {ast.Gt, ast.LtE}, {ast.Eq, ast.NotEq})
+                    ):
+                        violations.append(
+                            f"Z3_META_TRIVIAL_CONTRADICTION: L{node.lineno} opposite constraints on `{c1.left.id}`"
+                        )
+
+            # Reject vacuous Implies(False, ...) and tautological Implies(..., True)
+            if (isinstance(fn, ast.Name) and fn.id == "Implies") or (
+                isinstance(fn, ast.Attribute) and fn.attr == "Implies"
+            ):
+                if len(node.args) >= 2:
+                    pre, post = node.args[0], node.args[1]
+                    if isinstance(pre, ast.Constant) and pre.value is False:
+                        violations.append(f"Z3_META_VACUOUS: L{node.lineno} `Implies(False, ...)` is vacuously true")
+                    if isinstance(post, ast.Constant) and post.value is True:
+                        violations.append(f"Z3_META_TAUTOLOGY: L{node.lineno} `Implies(..., True)` is a tautology")
+
+    if not (has_solver and has_unsat):
+        violations.append("Z3_META_NO_SOLVER: formal script must invoke Z3 `Solver()` with `unsat` verification")
+    return violations
+
+
 def stage_formal() -> Tuple[bool, Dict[str, Any]]:
     cfg = load_project_config()
+    formal_path = ROOT / cfg["formalScript"]
+    meta_violations = (
+        audit_formal_script_integrity(formal_path.read_text(encoding="utf-8"))
+        if formal_path.is_file()
+        else [f"Z3_META_MISSING: formal script not found: {cfg['formalScript']}"]
+    )
     code, out, err, dt_ms = _run_subprocess([PYTHON, cfg["formalScript"]])
     try:
         parsed = json.loads(out)
     except Exception:
         parsed = {"raw_stdout": out, "raw_stderr": err}
-    return code == 0, {"duration_ms": dt_ms, "result": parsed}
+    proofs = parsed.get("proofs") if isinstance(parsed, dict) else None
+    if not proofs:
+        meta_violations.append("Z3_META_EMPTY_PROOFS: formal script reported zero proved laws")
+    passed = (code == 0) and (len(meta_violations) == 0)
+    return passed, {
+        "duration_ms": dt_ms,
+        "meta_audit_passed": len(meta_violations) == 0,
+        "meta_violations": meta_violations,
+        "result": parsed,
+    }
 
 
 def stage_pbt() -> Tuple[bool, Dict[str, Any]]:
@@ -284,7 +372,11 @@ def render_pretty_summary(data: Dict[str, Any]) -> str:
     ]
     for w in stages["arch"].get("warnings", []):
         lines.append(f"  [WARN] {w}")
-    for v in stages["boundary"].get("violations", []) + stages["arch"].get("violations", []):
+    for v in (
+        stages["boundary"].get("violations", [])
+        + stages["arch"].get("violations", [])
+        + stages["formal"].get("meta_violations", [])
+    ):
         lines.append(f"  [ERR ] {v}")
     for sc in holdout.get("scenarios", []):
         if not sc.get("passed"):
@@ -293,7 +385,7 @@ def render_pretty_summary(data: Dict[str, Any]) -> str:
 
 
 def _build_human_review_questions(data: Dict[str, Any]) -> Tuple[str, List[str]]:
-    """Select context-aware human review questions based on the PR's changed path categories."""
+    """Select strictly human-only review questions (never asking what deterministic gates already verify)."""
     risk = data.get("risk_assessment") or {}
     raw_paths = list(data.get("changed_paths") or [])
     if not raw_paths:
@@ -320,29 +412,29 @@ def _build_human_review_questions(data: Dict[str, Any]) -> Tuple[str, List[str]]
 
     if has_l3:
         return (
-            "人間のみが判断できる3つの問い（Operator L3 ハーネス／封印資産の妥当性を確認）",
+            "人間のみが判断できる3つの問い（Operator L3 — 機械検査できない現実妥当性と運用判断）",
             [
-                "  1. **検証の厳格性**: Z3 形式証明の緩和（恒真化）や Holdout シナリオの削除・基準引き下げが含まれていないか？",
-                "  2. **封印差分の正当性**: `holdout/manifest.sha256` の再封印対象は意図した L3 ファイルの変更のみか？",
-                "  3. **2段階パイプライン分離**: 本 PR に `app/` のプロダクト実装変更が混在していないか？",
+                "  1. **現実リスクの代表性**: 追加・変更された Z3 法則や Holdout シナリオは、現実の業務リスク・障害モードを抜け漏れなく表現しているか？",
+                "  2. **境界変更の運用上の正当性**: なぜ今この不変条件・ポリシー・フック境界を変更するのか、その目的と運用負荷のトレードオフは妥当か？",
+                "  3. **抜け道・過剰制約の設計バランス**: 将来の AI ワーカーに対して仕様ゲーム化の抜け道や、開発を止める過剰制約を生まないか？",
             ],
         )
     if has_gov and not has_domain:
         return (
-            "人間のみが判断できる3つの問い（ファクトリー基盤・ガバナンス境界の妥当性を確認）",
+            "人間のみが判断できる3つの問い（ファクトリー基盤 — 組織統治と運用 ROI を確認）",
             [
-                "  1. **境界・権限の緩み**: リスク分類（L0–L3）・自動マージ条件・`CODEOWNERS` が意図せず緩んでいないか？",
-                "  2. **隔離・秘匿性の維持**: `holdout/` 遮断・`MAIN_POLLUTION_GUARD`・サンドボックス物理隔離が弱まっていないか？",
-                "  3. **横展開整合性**: `factory.yaml` / `project_generator.py` / `setup-github` との間に設定乖離が生じていないか？",
+                "  1. **統治方針とリスク許容度**: チーム・組織の方針として、L0/L1 無人自動マージと L2/L3 人間承認の線引きは妥当か？",
+                "  2. **人的迂回リスク（摩擦設計）**: 運用者や開発者が面倒でルールを回避（例: `--no-verify` 等）したくなる過剰摩擦や新たな抜け道を生まないか？",
+                "  3. **複雑性と横展開 ROI**: この変更による基盤の複雑化は、将来の保守コスト（Harness Tax）と他プロダクト横展開価値に見合うか？",
             ],
         )
     if has_gov and has_domain:
         return (
             "人間のみが判断できる3つの問い（ドメイン仕様＋ファクトリー基盤の複合変更を確認）",
             [
-                "  1. **ドメイン仕様・クロスAPI**: 変更されたコア仕様に曖昧性や既存 API との業務的違和感はないか？",
-                "  2. **ガバナンス・隔離境界**: ファクトリー/CI/MCP 側の変更でリスク判定や `holdout/` 隔離が緩んでいないか？",
-                "  3. **責務分離の妥当性**: ドメイン実装とハーネス基盤変更を同一 PR に含める合理的理由があるか？",
+                "  1. **業務仕様と顧客期待の一致**: 変更された仕様・振る舞いは、実際の顧客契約や業務フローの期待とズレていないか？",
+                "  2. **原則の特例化チェック**: 今回 1 件のプロダクト都合のために、ファクトリー全体の安全原則を特例で曲げていないか？",
+                "  3. **同時マージの合理的理由**: ドメイン変更と基盤変更を別 PR に分割せず、今回あえて同一 PR に含める合理的理由があるか？",
             ],
         )
     cfg = load_project_config()
@@ -355,15 +447,15 @@ def _build_human_review_questions(data: Dict[str, Any]) -> Tuple[str, List[str]]
             for idx, item in enumerate(custom_items[:5], start=1)
         ]
         return (
-            custom_title or "人間のみが判断できる3つの問い（コード細部ではなく業務仕様意図を確認）",
+            custom_title or "人間のみが判断できる3つの問い（コード細部ではなく業務意図・顧客契約を確認）",
             formatted,
         )
     return (
-        "人間のみが判断できる3つの問い（コード細部ではなく業務仕様意図を確認）",
+        "人間のみが判断できる3つの問い（コード細部ではなく業務意図・顧客契約を確認）",
         [
-            "  1. **仕様の曖昧性**: 課金丸め規則・タイムゾーン境界・返金方針に未決事項や意図しない解釈はないか？",
-            "  2. **クロスAPI整合性**: 新規/変更ロジックが既存 API と併用されたときに業務的な違和感や状態リークを生まないか？",
-            "  3. **不変条件との整合性**: `LAW-*` の前提緩和やテナント分離・権限範囲の意図しない拡大は含まれていないか？",
+            "  1. **顧客契約・法務との合致**: 課金丸め規則・タイムゾーン境界・返金方針の決定値は、実際の利用規約・請求期待と一致しているか？",
+            "  2. **既存機能との業務フロー違和感**: 新規/変更ロジックを既存 API と併用したとき、仕様書に書き忘れた顧客体験上の違和感がないか？",
+            "  3. **外部契約と後方互換性**: 公開 API 仕様・エラー挙動・テナント権限モデルに意図しない破壊的変化や権限拡大が含まれていないか？",
         ],
     )
 
@@ -401,9 +493,9 @@ def render_decision_brief(
         "",
         "| Stage | Result | Verified Guarantee |",
         "| :--- | :---: | :--- |",
-        f"| Boundary & SHA-256 | {icon(stages['boundary']['passed'])} | Holdout・Laws改ざんゼロ / 書き込み境界遵守 |",
+        f"| Boundary & SHA-256 | {icon(stages['boundary']['passed'])} | Holdout・Laws改ざんゼロ / 書き込み境界・L3↔`app/` 2段階分離遵守 |",
         f"| Arch Fitness (Pure Core) | {icon(stages['arch']['passed'])} | `app/core/` I/Oゼロ・行数上限内 ({len(stages['arch'].get('checked_files', []))} files) |",
-        f"| Formal Proof (Z3 SMT) | {icon(stages['formal']['passed'])} | 全整数入力で不変条件証明 ({', '.join(proved_laws) or 'FAILED'}) |",
+        f"| Formal Proof (Z3 SMT) | {icon(stages['formal']['passed'])} | 全整数入力で不変条件証明＋Z3恒真/空虚メタ監査 ({', '.join(proved_laws) or 'FAILED'}) |",
         f"| Stateful PBT (Hypothesis) | {icon(stages['pbt']['passed'])} | ランダム操作列のステートフル不変性 ({stages['pbt'].get('duration_ms', 0)} ms) |",
         f"| Holdout E2E + DTU Chaos | {icon(stages['holdout']['passed'])} | Satisfaction `{holdout.get('satisfaction_score', 'N/A')}` ({holdout.get('passed_count', 0)}/{holdout.get('total_scenarios', 0)}) |",
         "",
@@ -427,7 +519,11 @@ def render_decision_brief(
 
     if not data["all_harness_green"] or (specialist_review is not None and not specialist_review["passed"]):
         lines.append("- **自動ゲートが失敗しています**（人間レビュー前にエージェント/実装側で修復してください）:")
-        for v in stages["boundary"].get("violations", []) + stages["arch"].get("violations", []):
+        for v in (
+            stages["boundary"].get("violations", [])
+            + stages["arch"].get("violations", [])
+            + stages["formal"].get("meta_violations", [])
+        ):
             lines.append(f"  - ⛔ `{v}`")
         for sc in holdout.get("scenarios", []):
             if not sc.get("passed"):
