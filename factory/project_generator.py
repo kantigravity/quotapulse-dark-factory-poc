@@ -99,6 +99,9 @@ def generate_custom_project(
 
 /app/core/          @{owner}
 /specs/app-spec.md  @{owner}
+/specs/adr/         @{owner}
+/factory/           @{owner}
+/mcp-server/        @{owner}
 """,
         encoding="utf-8",
     )
