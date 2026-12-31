@@ -247,6 +247,7 @@ def run_pipeline(changed_paths: List[str] | None = None, actor: str = "agent") -
     receipt_payload = {
         "decision": decision,
         "actor": actor,
+        "changed_paths": list(changed_paths or [default_path]),
         "all_harness_green": all_green,
         "total_duration_ms": total_ms,
         "risk_assessment": risk,
@@ -286,6 +287,69 @@ def render_pretty_summary(data: Dict[str, Any]) -> str:
         if not sc.get("passed"):
             lines.append(f"  [HOLD] {sc['scenario']}: {sc['detail']}")
     return "\n".join(lines)
+
+
+def _build_human_review_questions(data: Dict[str, Any]) -> Tuple[str, List[str]]:
+    """Select context-aware human review questions based on the PR's changed path categories."""
+    risk = data.get("risk_assessment") or {}
+    raw_paths = list(data.get("changed_paths") or [])
+    if not raw_paths:
+        raw_paths = [
+            r.split(": ", 1)[1].strip()
+            for r in risk.get("reasons", [])
+            if isinstance(r, str) and ": " in r
+        ]
+    paths = [(p[2:] if p.startswith("./") else p.lstrip("/")) for p in raw_paths]
+
+    l3_prefixes = ("holdout/", "specs/laws/", "factory/policies/", "factory/hooks/")
+    gov_prefixes = ("factory/", "mcp-server/", ".github/", "specs/adr/")
+    domain_prefixes = ("app/core/",)
+
+    has_l3 = risk.get("risk_tier") == "L3" or any(p.startswith(l3_prefixes) for p in paths)
+    has_domain = any(
+        p.startswith(domain_prefixes) or (p.startswith("specs/") and p.endswith("-spec.md"))
+        for p in paths
+    )
+    has_gov = any(
+        (p.startswith(gov_prefixes) or p == "CODEOWNERS") and not p.startswith(l3_prefixes)
+        for p in paths
+    )
+
+    if has_l3:
+        return (
+            "人間のみが判断できる3つの問い（Operator L3 ハーネス／封印資産の妥当性を確認）",
+            [
+                "  1. **検証の厳格性**: Z3 形式証明の緩和（恒真化）や Holdout シナリオの削除・基準引き下げが含まれていないか？",
+                "  2. **封印差分の正当性**: `holdout/manifest.sha256` の再封印対象は意図した L3 ファイルの変更のみか？",
+                "  3. **2段階パイプライン分離**: 本 PR に `app/` のプロダクト実装変更が混在していないか？",
+            ],
+        )
+    if has_gov and not has_domain:
+        return (
+            "人間のみが判断できる3つの問い（ファクトリー基盤・ガバナンス境界の妥当性を確認）",
+            [
+                "  1. **境界・権限の緩み**: リスク分類（L0–L3）・自動マージ条件・`CODEOWNERS` が意図せず緩んでいないか？",
+                "  2. **隔離・秘匿性の維持**: `holdout/` 遮断・`MAIN_POLLUTION_GUARD`・サンドボックス物理隔離が弱まっていないか？",
+                "  3. **横展開整合性**: `factory.yaml` / `project_generator.py` / `setup-github` との間に設定乖離が生じていないか？",
+            ],
+        )
+    if has_gov and has_domain:
+        return (
+            "人間のみが判断できる3つの問い（ドメイン仕様＋ファクトリー基盤の複合変更を確認）",
+            [
+                "  1. **ドメイン仕様・クロスAPI**: 変更されたコア仕様に曖昧性や既存 API との業務的違和感はないか？",
+                "  2. **ガバナンス・隔離境界**: ファクトリー/CI/MCP 側の変更でリスク判定や `holdout/` 隔離が緩んでいないか？",
+                "  3. **責務分離の妥当性**: ドメイン実装とハーネス基盤変更を同一 PR に含める合理的理由があるか？",
+            ],
+        )
+    return (
+        "人間のみが判断できる3つの問い（コード細部ではなく業務仕様意図を確認）",
+        [
+            "  1. **仕様の曖昧性**: 課金丸め規則・タイムゾーン境界・返金方針に未決事項や意図しない解釈はないか？",
+            "  2. **クロスAPI整合性**: 新規/変更ロジックが既存 API と併用されたときに業務的な違和感や状態リークを生まないか？",
+            "  3. **不変条件との整合性**: `LAW-*` の前提緩和やテナント分離・権限範囲の意図しない拡大は含まれていないか？",
+        ],
+    )
 
 
 def render_decision_brief(
@@ -358,14 +422,13 @@ def render_decision_brief(
                     if f["severity"] == "BLOCK":
                         lines.append(f"  - 🛑 [{sv['specialist']}/{f['rule']}] `{f['file']}:{f['line']}` {f['message']}")
     elif risk["human_stop_gate_required"]:
+        q_title, q_items = _build_human_review_questions(data)
         lines.extend(
             [
                 "- **ストップゲート発火理由**:",
                 *[f"  - {r}" for r in risk.get("reasons", [])],
-                "- **人間のみが判断できる3つの問い（コード細部ではなく仕様意図を確認）**:",
-                "  1. **仕様の曖昧性**: 課金丸め規則・タイムゾーン境界・返金方針に未決事項や意図しない解釈はないか？",
-                "  2. **クロスAPI整合性**: 新規/変更ロジックが既存APIと併用されたときに業務的な違和感を生まないか？",
-                "  3. **リスク境界の妥当性**: 不変条件（`LAW-*`）の緩和や権限範囲の意図しない拡大は含まれていないか？",
+                f"- **{q_title}**:",
+                *q_items,
             ]
         )
     else:

@@ -303,7 +303,7 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_explore_and_graduation.py",
                 "experiments/test_risk_gate_and_automerge.py",
                 "-k",
-                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow",
+                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief",
                 "-v",
             ]
         p_res = subprocess.run(pytest_cmd, cwd=str(ROOT))
