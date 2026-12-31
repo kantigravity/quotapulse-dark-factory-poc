@@ -69,26 +69,29 @@ git init -b main
 | **環境構築・再現** | `./factory-ctl init` | `.venv`・依存パッケージ・pre-commitフック一括導入＋Doctor実行 |
 | **環境構築・再現** | `./factory-ctl verify-all [--full]` | Doctor + Spec Pre-Flight + Blueprint/ハイブリッドレビュー + 物理隔離スモーク + 実証実験（`--full`で全39実験）を一括実行 |
 | **環境構築・再現** | `./factory-ctl new-project <dir> --name <App> [--from-explore <path>]` | 独立したファクトリー＋独自検証プロジェクトを新規生成（0→1 探索バンドルからの蒸留投入に対応） |
-| **探索・蒸留** | `./factory-ctl explore init\|status\|check\|prune\|prompt` | Layer 0 ゼロ・ハーネスタックス探索レーン（Exploration Bundle 生成・越境検査・TTL管理・`/in-your-own-words`/`/reframe` 雛形） |
-| **探索・蒸留** | `./factory-ctl graduate --from <id-or-path> [--deep-distill]` | Factory Fit 経済判定 → 4層仕様蒸留 → `lint-spec 100/100` → Receipt 発行（`--deep-distill` で Layer 2 Z3帰納式合成＋恒真証明メタ検証＋実行可能Holdout生成） |
-| **設置運営者** | `./factory-ctl doctor` | 8項目健全性診断（MCP Holdout遮断・封印・Arch余力85%警告・Harness Tax・探索TTL衛生） |
+| **探索・蒸留** | `./factory-ctl explore init\|status\|check\|kill\|prune\|prompt` | Layer 0 ゼロ・ハーネスタックス探索レーン（Exploration Bundle 生成・越境検査・撤退`kill`・TTL管理・`/in-your-own-words`/`/reframe` 雛形） |
+| **探索・蒸留** | `./factory-ctl graduate --from <id-or-path> [--deep-distill]` | Factory Fit 経済判定 → 4層仕様蒸留（日本語/英語見出し対応）→ `lint-spec 100/100` → Receipt 発行（`--deep-distill` で Layer 2 Z3帰納式合成＋恒真証明メタ検証＋実行可能Holdout生成） |
+| **設置運営者** | `./factory-ctl doctor` | 8項目健全性診断（MCP Holdout遮断・封印・Arch余力85%警告・Product/Engine分離Harness Tax・探索TTL衛生） |
 | **設置運営者** | `./factory-ctl seal` | L3保護ファイル更新後の SHA-256 マニフェスト差分再封印 |
-| **設置運営者** | `./factory-ctl setup-github --owner U --repo R` | `CODEOWNERS`・5ラベル・`main`ブランチ保護の自動構築 |
+| **設置運営者** | `./factory-ctl setup-github --owner U --repo R` | `CODEOWNERS`・5ラベル・Actions書込権限・Level 4.5 `main`ブランチ保護の自動構築 |
 | **設置運営者** | `./factory-ctl scaffold-feature <name>` | 新要件追加時の4層同期チェックリスト出力 |
 | **利用者** | `./factory-ctl lint-spec` | エージェント起動前の仕様曖昧性・クロスAPI規約チェック（100点採点） |
 | **利用者** | `./factory-ctl triage <paths...>` | 着手前の Risk Tier（L0–L3）＆ストップゲート事前プレビュー |
 | **利用者** | `./factory-ctl blueprint --changed <paths...>` | 宣言的 Blueprint オーケストレータ（Circuit Breaker 予算統制＋5層ハーネス＋4並列専門レビュー） |
 | **利用者** | `./factory-ctl review [--semantic] --changed <paths...>` | 4並列専門レビューエージェント（`--semantic` で Layer 2 意味的/LLMハイブリッドレビュー＋合意ゲートを追加） |
 | **隔離・Day-2** | `./factory-ctl sandbox-run --cmd "<worker>" --mode auto\|docker\|workspace` | `holdout/` 物理除外＆`--network none` 隔離環境でワーカー実行→Patch Firewall→外側Blueprint検証 |
-| **隔離・Day-2** | `./factory-ctl day2-heal --incident <json> --cmd "<worker>"` | Day-2閉ループ（障害再現→L3 Holdout進化案分離→隔離自律修復→外側回帰検証→台帳記録） |
-| **並列フリート** | `./factory-ctl queue --manifest <tasks.json>` | 複数隔離サンドボックス並列稼働＋投機合流セマンティック・マージキュー（意味的衝突の自動検知・退避） |
+| **隔離・Day-2** | `./factory-ctl day2-heal --incident <json> --cmd "<worker>"` | Day-2閉ループ（雛形: `factory/templates/incident.example.json`） |
+| **並列フリート** | `./factory-ctl queue --manifest <tasks.json>` | 複数隔離サンドボックス並列稼働＋投機合流セマンティック・マージキュー（雛形: `factory/templates/queue-manifest.example.json`） |
 | **設置運営者** | `./factory-ctl telemetry` | Factory Run Ledger（`.factory-runs/history.jsonl`）のKPI・MTTR・隔離コスト集計表示 |
 | **利用者** | `./factory-ctl run --format pretty\|brief\|json` | 5層ハーネス実行（人間向け8行サマリ / 1画面Decision Brief / JSON） |
-| **利用者** | `./factory-ctl brief --changed <paths...>` | L2人間承認用の1画面 Decision Brief 生成 |
+| **利用者** | `./factory-ctl brief --changed <paths...>` | L2人間承認用の1画面 Decision Brief 生成（変更カテゴリ自動切替＋`factory.yaml` カスタマイズ対応） |
 
 ---
 
-## 実証レポート・詳細ドキュメント
+## ユーザーガイド・実証レポート
+- **3役割別 実践ユーザーガイド（設置運営者 / 探索レーン開発者 / 量産製造レーン開発者）**: `docs/user-guide.md`
+- **3役割別 UX 監査・改善レポート（Phase 1 → Phase 2 Wave 1+2）**: `docs/ux-evaluation-and-improvements.md`
+- **IDE/MCP・Day-2・Queue 設定雛形**: `factory/templates/`（`mcp.json.example`, `incident.example.json`, `queue-manifest.example.json`）
 - **最終総括レポート（全実証統合・良し悪し評価・導入判断基準）**: `docs/final-dark-factory-report.md`
 - **探索レーン＆Layer 2 仕様蒸留ゲート実証レポート（`EX1`–`EX11`・Trial A/B）**: `docs/exploration-lane-validation-report.md`
 - **実戦フルサイクル＆摩擦ログレポート（Credit Rollover: Explore → PR #14 → PR #15）**: `docs/credit-rollover-fullcycle-report.md`
@@ -96,5 +99,4 @@ git init -b main
 - 6層アーキテクチャ＆7種実験検証レポート: `docs/validation-report.md`
 - 4言語比較レポート（Python+Z3 / TypeScript / Rust / Bend 2.0.41）: `docs/polyglot-comparison-report.md`
 - 自律コーディングループ実地レポート: `docs/autonomous-loop-report.md`
-- 設置運営者×利用者 UX検証・改善レポート: `docs/ux-evaluation-and-improvements.md`
 - ADR（技術選定・ストップゲート・探索レーン）: `specs/adr/001-agent-environment-stack.md`, `specs/adr/002-human-stop-gates.md`, `specs/adr/003-exploration-lane-and-graduation-gate.md`

@@ -1,0 +1,13 @@
+{
+  "incident_id": "INC-2026-001",
+  "severity": "SEV2",
+  "service": "billing-shell",
+  "error_code": "STRIPE_429_RETRY_EXHAUSTED",
+  "summary": "Transient 429 burst (3 consecutive failures) exceeded shell retry budget and failed invoice settlement.",
+  "repro_trace": "StripeDigitalTwin(fail_first_n_429=3) -> SettlementError after 2 retries",
+  "violated_expectation": "Transient 429 bursts up to 3 attempts must succeed idempotently with exactly 1 PaymentIntent.",
+  "suspected_files": ["app/shell/service.py"],
+  "regression_probe_code": "assert True  # Replace with minimal reproduction probe executed against the service",
+  "proposed_law_clause": "LAW-4 (Idempotency under >=3 transient 429 retries)",
+  "dtu_snapshot": {"stripe_fail_first_n_429": 3}
+}

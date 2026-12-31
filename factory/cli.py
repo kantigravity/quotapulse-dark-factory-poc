@@ -177,25 +177,34 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         for d in (cfg["coreDir"], cfg["shellDir"])
         for p in (ROOT / d).glob("*.py")
     )
-    harness_loc = sum(
+    product_harness_loc = sum(
         len(p.read_text(encoding="utf-8").splitlines())
         for p in (
             list((ROOT / "specs").rglob("*.md"))
             + list((ROOT / "specs" / "laws").glob("*"))
             + list((ROOT / "dtu").glob("*.py"))
             + list((ROOT / "holdout").glob("*.py"))
-            + list((ROOT / "factory").rglob("*.py"))
+        )
+        if p.is_file()
+    )
+    engine_loc = sum(
+        len(p.read_text(encoding="utf-8").splitlines())
+        for p in (
+            list((ROOT / "factory").rglob("*.py"))
             + list((ROOT / "mcp-server").glob("*.py"))
         )
         if p.is_file()
     )
-    ratio = round(harness_loc / max(1, prod_loc), 2)
+    product_ratio = round(product_harness_loc / max(1, prod_loc), 2)
     checks.append(
         {
-            "check": "Harness Tax (Infra+Spec+DTU+Holdout / Prod LOC)",
+            "check": "Harness Tax (Product Spec+DTU+Holdout / Prod LOC)",
             "ok": True,
-            "warn": ratio > 2.5,
-            "detail": f"{harness_loc} / {prod_loc} LOC ({ratio}x)",
+            "warn": prod_loc >= 200 and product_ratio > 2.5,
+            "detail": (
+                f"Product: {product_harness_loc} / {prod_loc} LOC ({product_ratio}x) "
+                f"| Shared Engine: {engine_loc} LOC"
+            ),
         }
     )
 
@@ -217,15 +226,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         }
     )
 
-    print("=== Software Dark Factory Doctor (Operator Health Check) ===")
     for item in checks:
         if not item["ok"]:
             overall_ok = False
-        badge = _fmt_status(item["ok"], item.get("warn", False))
-        print(f"  {badge} {item['check']}: {item['detail']}")
 
     if args.json:
         print(json.dumps({"healthy": overall_ok, "checks": checks}, ensure_ascii=False, indent=2))
+    else:
+        print("=== Software Dark Factory Doctor (Operator Health Check) ===")
+        for item in checks:
+            badge = _fmt_status(item["ok"], item.get("warn", False))
+            print(f"  {badge} {item['check']}: {item['detail']}")
     return 0 if overall_ok else 1
 
 
@@ -269,12 +280,18 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
     exp_script = ROOT / "experiments" / "run_experiments.py"
     if exp_script.exists() and not args.skip_experiments:
         print("\n=== 5/5 Empirical Fault-Injection & Factory Capability Suites ===")
-        proc = subprocess.run([factory_runner.PYTHON, str(exp_script)], cwd=str(ROOT), capture_output=True, text=True)
+        exp_out = ROOT / ".factory-runs" / "experiments-results.json"
+        proc = subprocess.run(
+            [factory_runner.PYTHON, str(exp_script), "--out", str(exp_out)],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+        )
         if proc.returncode != 0:
             print(proc.stdout)
             print(proc.stderr)
             return proc.returncode
-        data = json.loads((ROOT / "experiments" / "results.json").read_text(encoding="utf-8"))
+        data = json.loads(exp_out.read_text(encoding="utf-8"))
         for exp in data["experiments"]:
             print(
                 f"  - {exp['id']}: {exp['factory_decision']} "
@@ -292,6 +309,7 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_explore_and_graduation.py",
                 "experiments/test_risk_gate_and_automerge.py",
                 "experiments/test_cross_project_expansion.py",
+                "experiments/test_ux_wave1_wave2.py",
             ]
             pytest_cmd = [factory_runner.PYTHON, "-m", "pytest", *suites, "-v"]
         else:
@@ -304,8 +322,9 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_explore_and_graduation.py",
                 "experiments/test_risk_gate_and_automerge.py",
                 "experiments/test_cross_project_expansion.py",
+                "experiments/test_ux_wave1_wave2.py",
                 "-k",
-                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief or cp1 or cp2 or cp3",
+                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief or cp1 or cp2 or cp3 or ux1 or ux2 or ux3 or ux4 or ux5 or ux6",
                 "-v",
             ]
         p_res = subprocess.run(pytest_cmd, cwd=str(ROOT))
@@ -343,7 +362,7 @@ def cmd_new_project(args: argparse.Namespace) -> int:
 
 
 def cmd_setup_github(args: argparse.Namespace) -> int:
-    """Configure CODEOWNERS, 5 risk/operator labels, and main branch protection for user's own repo."""
+    """Configure CODEOWNERS, 5 risk/operator labels, Actions permissions, and main branch protection."""
     owner = args.owner
     repo = args.repo
     full_repo = f"{owner}/{repo}"
@@ -387,6 +406,10 @@ def cmd_setup_github(args: argparse.Namespace) -> int:
         "allow_force_pushes": False,
         "allow_deletions": False,
     }
+    actions_workflow_perms = {
+        "default_workflow_permissions": "write",
+        "can_approve_pull_request_reviews": False,
+    }
 
     if args.dry_run:
         print(f"=== Dry-Run GitHub Forge Setup for {full_repo} ===")
@@ -397,29 +420,44 @@ def cmd_setup_github(args: argparse.Namespace) -> int:
             print(f"  gh label create {name!r} -R {full_repo} --color {color} --description {desc!r} --force")
         print("\n[3] Would enable allow_auto_merge & apply Level 4.5 `main` branch protection via `gh api`:")
         print(json.dumps(protection_payload, indent=2))
+        print("\n[4] Would configure GitHub Actions workflow write permissions (`actions/permissions/workflow`) for L0/L1 Dark Auto-Merge:")
+        print(json.dumps(actions_workflow_perms, indent=2))
         return 0
 
     (ROOT / ".github" / "CODEOWNERS").write_text(codeowners_content, encoding="utf-8")
-    print(f"[1/4] Updated .github/CODEOWNERS for @{owner}")
+    print(f"[1/5] Updated .github/CODEOWNERS for @{owner}")
     for name, color, desc in labels:
         subprocess.run(
             ["gh", "label", "create", name, "-R", full_repo, "--color", color, "--description", desc, "--force"],
             check=True,
         )
-    print(f"[2/4] Created/updated 5 labels on {full_repo}")
+    print(f"[2/5] Created/updated 5 labels on {full_repo}")
     subprocess.run(
         ["gh", "api", "-X", "PATCH", f"repos/{full_repo}", "-F", "allow_auto_merge=true", "-F", "delete_branch_on_merge=true"],
         check=True,
         stdout=subprocess.DEVNULL,
     )
-    print(f"[3/4] Enabled allow_auto_merge & delete_branch_on_merge on {full_repo}")
+    print(f"[3/5] Enabled allow_auto_merge & delete_branch_on_merge on {full_repo}")
+    wf_proc = subprocess.run(
+        ["gh", "api", "-X", "PUT", f"repos/{full_repo}/actions/permissions/workflow", "--input", "-"],
+        input=json.dumps(actions_workflow_perms),
+        text=True,
+        capture_output=True,
+    )
+    if wf_proc.returncode == 0:
+        print(f"[4/5] Configured GitHub Actions workflow write permissions on {full_repo}")
+    else:
+        print(
+            f"[4/5] [WARN] Could not update Actions workflow permissions via API ({wf_proc.stderr.strip()}). "
+            "Verify manually under Settings > Actions > General > Workflow permissions -> Read and write."
+        )
     subprocess.run(
         ["gh", "api", "-X", "PUT", f"repos/{full_repo}/branches/main/protection", "--input", "-"],
         input=json.dumps(protection_payload),
         text=True,
         check=True,
     )
-    print(f"[4/4] Configured Level 4.5 `main` branch protection on {full_repo} (L0/L1=0 reviews, L2/L3=CODEOWNERS required)")
+    print(f"[5/5] Configured Level 4.5 `main` branch protection on {full_repo} (L0/L1=0 reviews, L2/L3=CODEOWNERS required)")
     return 0
 
 
@@ -729,6 +767,21 @@ def cmd_explore(args: argparse.Namespace) -> int:
                 print(f"  [ARCHIVED] {a['exp_id']} -> {a['archived_to']}")
         return 0
 
+    if action == "kill":
+        bdir = Path(args.target)
+        if not bdir.exists() and (ROOT / "explore" / args.target).exists():
+            bdir = ROOT / "explore" / args.target
+        res = explore_mod.kill_bundle(bdir, reason=args.reason)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"=== Killed Exploration Bundle: {res['exp_id']} ===")
+            print(f"  Status : {res['previous_status']} -> {res['status']} ({res['killed_at']})")
+            if res["kill_reason"]:
+                print(f"  Reason : {res['kill_reason']}")
+            print("  Tip    : Run `./factory-ctl explore prune --apply` to archive this bundle.")
+        return 0
+
     if action == "prompt":
         tmpl = explore_mod.PROMPT_TEMPLATES.get(args.name)
         if not tmpl:
@@ -762,22 +815,44 @@ def cmd_graduate(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
+    epilog = """\
+Role-Based Quickstart (Daily 7 Commands):
+  [Explorer — 0->1 / 1->10 Discovery (0.0x Harness Tax)]
+    explore init|check|kill|prune   Create, smoke-check, kill, or archive exploration spikes
+    graduate --from <id> --deep-distill  Distill findings -> 100/100 NLSpec + Z3 + Holdout
+
+  [Factory Builder — Spec-First Delivery (L0-L2)]
+    triage <paths...>               Preview Risk Tier (L0/L1 auto-merge vs L2 Stop Gate)
+    lint-spec                       Ensure NLSpec readiness == 100/100 before coding
+    blueprint / review --semantic   Run 5-stage harness + 4 parallel specialists (+ LLM layer)
+    sandbox-run / brief             Execute worker in Holdout-free sandbox / view Decision Brief
+
+  [Platform Operator — Setup, L3 Sealing & Day-2]
+    init / new-project / setup-github   Bootstrap repo, scaffold standalone SaaS, configure GitHub
+    doctor / seal / telemetry           Check health & headroom, re-seal L3 manifest, inspect KPIs
+    day2-heal / queue                   Closed-loop incident healing & parallel semantic merge queue
+
+Templates: factory/templates/{mcp.json.example, incident.example.json, queue-manifest.example.json}
+Full Guide: docs/user-guide.md"""
+
     parser = argparse.ArgumentParser(
         prog="factory-ctl",
         description="Software Dark Factory Unified CLI (Exploration Studio, Graduation Gate, Blueprint, Sandbox, Day-2, Merge Queue)",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_init = sub.add_parser("init", help="[Bootstrap] Clean-room setup: venv, Z3/Hypothesis, git pre-commit hook, doctor")
+    p_init = sub.add_parser("init", help="[Operator/Bootstrap] Clean-room setup: venv, Z3/Hypothesis, git pre-commit hook, doctor")
     p_init.add_argument("--skip-pip", action="store_true")
     p_init.set_defaults(func=cmd_init)
 
-    p_ver = sub.add_parser("verify-all", help="[Bootstrap] Run full third-party verification suite (doctor + lint + blueprint + sandbox + experiments)")
+    p_ver = sub.add_parser("verify-all", help="[Operator/Bootstrap] Run full verification suite (doctor + lint + blueprint + sandbox + experiments)")
     p_ver.add_argument("--skip-experiments", action="store_true")
-    p_ver.add_argument("--full", action="store_true", help="Run all 39 empirical checks (E1-E7, T1-T5, SD1-SD6, MQ1-MQ5, C1-C5, EX1-EX11)")
+    p_ver.add_argument("--full", action="store_true", help="Run all empirical suites (E1-E7, T1-T5, SD1-SD6, MQ1-MQ5, C1-C5, EX1-EX11, Risk/CI, CP1-CP3, UX1-UX6)")
     p_ver.set_defaults(func=cmd_verify_all)
 
-    p_new = sub.add_parser("new-project", help="[Bootstrap] Scaffold a standalone Dark Factory + custom verification project")
+    p_new = sub.add_parser("new-project", help="[Operator/Bootstrap] Scaffold a standalone Dark Factory + custom verification project")
     p_new.add_argument("dest", help="Destination directory path")
     p_new.add_argument("--name", required=True, help="Target verification SaaS/project name")
     p_new.add_argument("--owner", default=os.environ.get("USER", "your-github-handle"), help="GitHub handle for CODEOWNERS")
@@ -785,7 +860,7 @@ def main() -> None:
     p_new.add_argument("--override-fit", default=None, help="Optional rationale to override THIN_SHIP Factory Fit verdict")
     p_new.set_defaults(func=cmd_new_project)
 
-    p_exp = sub.add_parser("explore", help="[Exploration] Layer 0 zero-harness-tax Exploration Studio (init / status / check / prune / prompt)")
+    p_exp = sub.add_parser("explore", help="[Explorer] Layer 0 zero-harness-tax Exploration Studio (init / status / check / kill / prune / prompt)")
     exp_sub = p_exp.add_subparsers(dest="explore_action", required=True)
 
     pe_init = exp_sub.add_parser("init", help="Create a new Exploration Bundle (explore.yaml, hypothesis.md, findings.md, spike/)")
@@ -810,6 +885,12 @@ def main() -> None:
     pe_chk.add_argument("--json", action="store_true")
     pe_chk.set_defaults(func=cmd_explore)
 
+    pe_kill = exp_sub.add_parser("kill", help="Mark an exploration bundle as killed (ready for `explore prune --apply`)")
+    pe_kill.add_argument("target", help="Exploration ID or bundle path")
+    pe_kill.add_argument("--reason", default=None, help="Optional reason why the hypothesis was discarded")
+    pe_kill.add_argument("--json", action="store_true")
+    pe_kill.set_defaults(func=cmd_explore)
+
     pe_pr = exp_sub.add_parser("prune", help="Archive killed, graduated, or TTL-expired exploration bundles")
     pe_pr.add_argument("--dir", default=None)
     pe_pr.add_argument("--apply", action="store_true", help="Move prunable bundles into .factory-runs/explore-archive/")
@@ -820,7 +901,7 @@ def main() -> None:
     pe_prm.add_argument("name", choices=["in-your-own-words", "reframe"])
     pe_prm.set_defaults(func=cmd_explore)
 
-    p_grad = sub.add_parser("graduate", help="[Graduation] Evaluate Factory Fit, distill 4-layer specs, enforce lint-spec 100/100, and emit Receipt")
+    p_grad = sub.add_parser("graduate", help="[Explorer] Evaluate Factory Fit, distill 4-layer specs, enforce lint-spec 100/100, and emit Receipt")
     p_grad.add_argument("--from", dest="source", required=True, help="Exploration ID or path (in-repo explore/<id> or external 0->1 dir)")
     p_grad.add_argument("--out", default=None, help="Optional staging directory (defaults to .factory-runs/graduation/<exp-id>)")
     p_grad.add_argument("--override-fit", default=None, help="Rationale to override THIN_SHIP economic verdict")
@@ -828,13 +909,13 @@ def main() -> None:
     p_grad.add_argument("--json", action="store_true")
     p_grad.set_defaults(func=cmd_graduate)
 
-    p_gh = sub.add_parser("setup-github", help="[Operator] Configure CODEOWNERS, 5 labels, and main branch protection on GitHub")
+    p_gh = sub.add_parser("setup-github", help="[Operator] Configure CODEOWNERS, 5 labels, Actions permissions, and main branch protection")
     p_gh.add_argument("--owner", required=True, help="GitHub owner/user or org")
     p_gh.add_argument("--repo", required=True, help="GitHub repository name")
     p_gh.add_argument("--dry-run", action="store_true", help="Print actions without modifying GitHub")
     p_gh.set_defaults(func=cmd_setup_github)
 
-    p_bp = sub.add_parser("blueprint", help="[Orchestrator] Run full Blueprint pipeline with Cost/Retry Circuit Breaker & 4 Parallel Specialists")
+    p_bp = sub.add_parser("blueprint", help="[Builder] Run full Blueprint pipeline with Cost/Retry Circuit Breaker & 4 Parallel Specialists")
     p_bp.add_argument("--changed", nargs="*", default=[])
     p_bp.add_argument("--actor", choices=["agent", "operator"], default="agent")
     p_bp.add_argument("--max-retries", type=int, default=None)
@@ -842,13 +923,13 @@ def main() -> None:
     p_bp.add_argument("--json", action="store_true")
     p_bp.set_defaults(func=cmd_blueprint)
 
-    p_rev = sub.add_parser("review", help="[Review] Run 4 Parallel Specialist Review Agents (+ optional --semantic Layer 2)")
+    p_rev = sub.add_parser("review", help="[Builder] Run 4 Parallel Specialist Review Agents (+ optional --semantic Layer 2)")
     p_rev.add_argument("--changed", nargs="*", default=[])
     p_rev.add_argument("--semantic", action="store_true", help="Also run Layer 2 Semantic/LLM reviewer with confidence & consensus gating")
     p_rev.add_argument("--json", action="store_true")
     p_rev.set_defaults(func=cmd_review)
 
-    p_sb = sub.add_parser("sandbox-run", help="[Isolation] Run an untrusted worker in a Holdout-stripped Docker/workspace sandbox & verify patch externally")
+    p_sb = sub.add_parser("sandbox-run", help="[Builder] Run an untrusted worker in a Holdout-stripped Docker/workspace sandbox & verify patch externally")
     p_sb.add_argument("--cmd", dest="worker_cmd", required=True, help="Shell command for the worker to execute inside the sandbox")
     p_sb.add_argument("--mode", choices=["auto", "docker", "workspace"], default="auto")
     p_sb.add_argument("--timeout", type=int, default=60)
@@ -858,8 +939,8 @@ def main() -> None:
     p_sb.add_argument("--json", action="store_true")
     p_sb.set_defaults(func=cmd_sandbox_run)
 
-    p_d2 = sub.add_parser("day2-heal", help="[Day-2] Run closed-loop incident reproduction -> L3 Holdout proposal -> isolated sandbox heal -> outer gate")
-    p_d2.add_argument("--incident", required=True, help="Path to IncidentSignal JSON file")
+    p_d2 = sub.add_parser("day2-heal", help="[Operator/Day-2] Run closed-loop incident reproduction -> L3 Holdout proposal -> isolated sandbox heal")
+    p_d2.add_argument("--incident", required=True, help="Path to IncidentSignal JSON file (see factory/templates/incident.example.json)")
     p_d2.add_argument("--cmd", dest="worker_cmd", required=True, help="Healing worker command executed inside physical sandbox")
     p_d2.add_argument("--mode", choices=["auto", "docker", "workspace"], default="auto")
     p_d2.add_argument("--timeout", type=int, default=60)
@@ -868,8 +949,8 @@ def main() -> None:
     p_d2.add_argument("--json", action="store_true")
     p_d2.set_defaults(func=cmd_day2_heal)
 
-    p_q = sub.add_parser("queue", help="[Fleet] Run parallel isolated workers & gate admission via Speculative Semantic Merge Queue")
-    p_q.add_argument("--manifest", required=True, help="Path to JSON manifest listing parallel QueueTask items")
+    p_q = sub.add_parser("queue", help="[Operator/Fleet] Run parallel isolated workers & gate admission via Speculative Semantic Merge Queue")
+    p_q.add_argument("--manifest", required=True, help="Path to QueueTask manifest JSON (see factory/templates/queue-manifest.example.json)")
     p_q.add_argument("--mode", choices=["auto", "docker", "workspace"], default="auto")
     p_q.add_argument("--max-workers", type=int, default=4)
     p_q.add_argument("--apply", action="store_true", help="Apply admitted patches to host repo in admission order")
@@ -886,23 +967,23 @@ def main() -> None:
     p_doc.add_argument("--json", action="store_true")
     p_doc.set_defaults(func=cmd_doctor)
 
-    p_lint = sub.add_parser("lint-spec", help="[User] Pre-flight check NLSpec for ambiguities before agent runs")
+    p_lint = sub.add_parser("lint-spec", help="[Builder] Pre-flight check NLSpec for ambiguities before agent runs")
     p_lint.add_argument("--spec", default=None)
     p_lint.add_argument("--json", action="store_true")
     p_lint.set_defaults(func=cmd_lint_spec)
 
-    p_tri = sub.add_parser("triage", help="[User] Preview Risk Tier (L0-L3) for planned changed paths")
+    p_tri = sub.add_parser("triage", help="[Builder] Preview Risk Tier (L0-L3) for planned changed paths")
     p_tri.add_argument("paths", nargs="+")
     p_tri.add_argument("--json", action="store_true")
     p_tri.set_defaults(func=cmd_triage)
 
-    p_run = sub.add_parser("run", help="[User/Operator] Run 5-stage Dark Factory harness")
+    p_run = sub.add_parser("run", help="[Builder/Operator] Run 5-stage Dark Factory harness")
     p_run.add_argument("--changed", nargs="*", default=[])
     p_run.add_argument("--actor", choices=["agent", "operator"], default="agent")
     p_run.add_argument("--format", choices=["pretty", "brief", "json"], default="pretty")
     p_run.set_defaults(func=cmd_run)
 
-    p_brief = sub.add_parser("brief", help="[User] Render 1-screen Human Stop Gate Decision Brief")
+    p_brief = sub.add_parser("brief", help="[Builder] Render 1-screen Human Stop Gate Decision Brief")
     p_brief.add_argument("--changed", nargs="*", default=[])
     p_brief.add_argument("--actor", choices=["agent", "operator"], default="agent")
     p_brief.set_defaults(func=cmd_brief)

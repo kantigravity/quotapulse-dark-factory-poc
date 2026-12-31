@@ -127,3 +127,11 @@ exploration:
     per_pr_run_cost_usd: 1.50
     platform_init_cost_usd: 8000.0
     project_init_cost_usd: 2400.0
+
+# Domain-specific L2 Decision Brief questions (customize per target SaaS; non-billing SaaS can swap these freely)
+reviewQuestions:
+  domainTitle: "人間のみが判断できる3つの問い（コード細部ではなく業務仕様意図を確認）"
+  domainItems:
+    - "**仕様の曖昧性**: 課金丸め規則・タイムゾーン境界・返金方針に未決事項や意図しない解釈はないか？"
+    - "**クロスAPI整合性**: 新規/変更ロジックが既存 API と併用されたときに業務的な違和感や状態リークを生まないか？"
+    - "**不変条件との整合性**: `LAW-*` の前提緩和やテナント分離・権限範囲の意図しない拡大は含まれていないか？"

@@ -145,19 +145,23 @@ def _parse_markdown_sections(text: str) -> Dict[str, str]:
     for line in text.splitlines():
         m = re.match(r"^##\s+(.+?)\s*$", line)
         if m:
-            current = m.group(1).strip().lower()
-            sections[current] = []
+            raw_head = m.group(1).strip().lower()
+            current = re.sub(r"^\d+[\.\)\s、:：-]+", "", raw_head).strip() or raw_head
+            sections.setdefault(current, [])
         elif current is not None:
             sections[current].append(line)
     return {k: "\n".join(v).strip() for k, v in sections.items()}
 
 
-def _get_section(sections: Dict[str, str], *prefixes: str) -> str:
+def _get_section(sections: Dict[str, str], *aliases: str) -> str:
+    """Return combined content of all sections matching any English/Japanese alias."""
+    matched: List[str] = []
     for key, val in sections.items():
-        for pref in prefixes:
-            if key.startswith(pref.lower()):
-                return val
-    return ""
+        if not val.strip():
+            continue
+        if any(alias.lower() in key for alias in aliases):
+            matched.append(val.strip())
+    return "\n\n".join(matched)
 
 
 def _extract_bullets(section_text: str) -> List[str]:
@@ -361,13 +365,13 @@ def graduate_bundle(
     findings_text = bundle["findings_text"]
     sections = _parse_markdown_sections(findings_text)
 
-    functional = _get_section(sections, "functional summary", "機能要件")
-    decisions = _get_section(sections, "decisions", "確定済み意思決定", "意思決定")
-    glossary_sec = _get_section(sections, "ubiquitous language", "ユビキタス言語")
-    invariants = _get_section(sections, "cross-api", "invariants", "不変条件")
-    failures_sec = _get_section(sections, "failure cases", "holdout")
-    dtu_sec = _get_section(sections, "external dependencies", "dtu")
-    sketch_sec = _get_section(sections, "pure core", "architecture")
+    functional = _get_section(sections, "functional summary", "functional specification", "機能要件")
+    decisions = _get_section(sections, "decisions", "確定済み意思決定", "意思決定", "ビジネス方針", "運用ポリシー")
+    glossary_sec = _get_section(sections, "ubiquitous language", "ユビキタス言語", "用語集")
+    invariants = _get_section(sections, "cross-api", "invariants", "不変条件", "クロスapi", "クロス整合性")
+    failures_sec = _get_section(sections, "failure cases", "holdout", "失敗ケース", "エッジケース", "異常系")
+    dtu_sec = _get_section(sections, "external dependencies", "dtu", "外部依存")
+    sketch_sec = _get_section(sections, "pure core", "architecture", "アーキテクチャ")
 
     blockers: List[Dict[str, Any]] = []
     for sec_name, sec_val in [

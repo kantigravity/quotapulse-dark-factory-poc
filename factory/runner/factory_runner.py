@@ -52,6 +52,9 @@ def load_project_config() -> Dict[str, Any]:
         proj = raw.get("project")
         if isinstance(proj, dict):
             cfg.update(proj)
+        rq = raw.get("reviewQuestions")
+        if isinstance(rq, dict):
+            cfg["reviewQuestions"] = rq
     except Exception:
         # Allow running basic checks even before PyYAML is installed (e.g., pre-init doctor)
         pass
@@ -341,6 +344,19 @@ def _build_human_review_questions(data: Dict[str, Any]) -> Tuple[str, List[str]]
                 "  2. **ガバナンス・隔離境界**: ファクトリー/CI/MCP 側の変更でリスク判定や `holdout/` 隔離が緩んでいないか？",
                 "  3. **責務分離の妥当性**: ドメイン実装とハーネス基盤変更を同一 PR に含める合理的理由があるか？",
             ],
+        )
+    cfg = load_project_config()
+    custom_rq = cfg.get("reviewQuestions") if isinstance(cfg.get("reviewQuestions"), dict) else {}
+    custom_title = custom_rq.get("domainTitle") if isinstance(custom_rq.get("domainTitle"), str) else None
+    custom_items = custom_rq.get("domainItems") if isinstance(custom_rq.get("domainItems"), list) else None
+    if custom_items:
+        formatted = [
+            f"  {idx}. {item}" if not str(item).lstrip().startswith(f"{idx}.") else f"  {str(item).lstrip()}"
+            for idx, item in enumerate(custom_items[:5], start=1)
+        ]
+        return (
+            custom_title or "人間のみが判断できる3つの問い（コード細部ではなく業務仕様意図を確認）",
+            formatted,
         )
     return (
         "人間のみが判断できる3つの問い（コード細部ではなく業務仕様意図を確認）",

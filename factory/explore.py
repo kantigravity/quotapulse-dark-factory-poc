@@ -523,6 +523,38 @@ def run_explore_sandbox(
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
+def kill_bundle(
+    bundle_dir: Path,
+    *,
+    reason: Optional[str] = None,
+    today: Optional[dt.date] = None,
+) -> Dict[str, Any]:
+    """Mark an exploration bundle as `killed` cleanly without manual YAML editing."""
+    bdir = bundle_dir.resolve()
+    meta_path = bdir / "explore.yaml"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"Exploration metadata not found: {meta_path}")
+    meta = _load_yaml(meta_path)
+    md = meta.setdefault("metadata", {})
+    ff = meta.setdefault("factoryFit", {})
+    exp_id = str(md.get("id") or bdir.name)
+    prev_status = str(md.get("status", "active"))
+    md["status"] = "killed"
+    md["killed_at"] = _today(today).isoformat()
+    if reason:
+        md["kill_reason"] = reason
+    ff["kill_criteria_triggered"] = True
+    meta_path.write_text(_dump_yaml(meta), encoding="utf-8")
+    return {
+        "exp_id": exp_id,
+        "bundle_dir": str(bdir),
+        "previous_status": prev_status,
+        "status": "killed",
+        "killed_at": md["killed_at"],
+        "kill_reason": reason or "",
+    }
+
+
 def prune_bundles(
     explore_dir: Path = DEFAULT_EXPLORE_DIR,
     *,
