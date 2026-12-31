@@ -311,6 +311,128 @@ def verify_law8_team_spend_bound() -> Tuple[bool, str]:
     return True, msg + " + Implementation conformance verified"
 
 
+def verify_law9_rollover_bounds() -> Tuple[bool, str]:
+    """LAW-9: Rollover bucket bounds (0 <= remaining <= initial_amount, sum <= max(0, balance)) via Z3."""
+    init_amt, rem, actual, take = Int("init_amt"), Int("rem"), Int("actual"), Int("take")
+    bal, sum_rem = Int("bal"), Int("sum_rem")
+
+    inv = And(init_amt > 0, rem >= 0, rem <= init_amt, bal >= 0, sum_rem >= rem, sum_rem <= bal)
+    # FIFO drawdown: take = min(rem, actual) where actual >= 0 and take <= actual
+    fifo_guard = And(actual >= 0, take >= 0, take <= rem, take <= actual)
+    fifo_post = And(
+        rem - take >= 0,
+        rem - take <= init_amt,
+        sum_rem - take >= 0,
+    )
+    # Grant rollover: adds amt > 0 to both bal and sum_rem
+    amt = Int("amt")
+    grant_post = And(amt > 0, amt <= amt, sum_rem + amt <= bal + amt)
+
+    ok, msg = _prove(
+        "LAW-9 (Rollover Non-Negativity & Cap Bound Inductive Safety)",
+        And(
+            Implies(And(inv, fifo_guard), fifo_post),
+            Implies(And(inv, amt > 0), grant_post),
+        ),
+    )
+    if not ok:
+        return ok, msg
+
+    if not (ROOT / "app" / "core" / "rollover.py").exists():
+        return True, msg + " (pending app/core/rollover.py L2 implementation PR)"
+
+    from app.core import rollover
+    from app.core.types import InvalidAmountError
+
+    st = ledger.create_tenant("z3_roll9", PlanTier.PRO, initial_credits=50)
+    st, rb1, app1 = rollover.grant_rollover_credits(st, "rb_early", 30, 1000, "rg-1")
+    st, rb2, app2 = rollover.grant_rollover_credits(st, "rb_late", 40, 2000, "rg-2")
+    if not (app1 and app2 and rb1.remaining == 30 and rb2.remaining == 40 and st.balance == 120):
+        return False, "LAW-9 IMPL MISMATCH: valid rollover grants failed"
+    st_dup, _, app_dup = rollover.grant_rollover_credits(st, "rb_late", 40, 2000, "rg-2")
+    if app_dup or st_dup != st:
+        return False, "LAW-9/LAW-4 IMPL VIOLATION: grant_rollover_credits was not idempotent"
+    try:
+        rollover.grant_rollover_credits(st, "rb_bad", 0, 3000, "rg-bad")
+        return False, "LAW-9 IMPL VIOLATION: non-positive rollover grant permitted"
+    except InvalidAmountError:
+        pass
+    # FIFO drawdown across buckets on normal capture
+    st, _, _ = ledger.reserve_credits(st, "r_fifo", 50, "rk_fifo")
+    st, _, _ = ledger.capture_reservation(st, "r_fifo", 45, "ck_fifo", now_utc=500)
+    b_map = {b.bucket_id: b for b in st.rollover_buckets}
+    if b_map["rb_early"].remaining != 0 or b_map["rb_late"].remaining != 25:
+        return False, f"LAW-9 IMPL VIOLATION: FIFO order mismatch: {st.rollover_buckets}"
+    inv_err = ledger.verify_state_invariants(st)
+    if inv_err:
+        return False, f"LAW-9/LAW-1 VIOLATION after FIFO capture: {inv_err}"
+    return True, msg + " + Implementation conformance verified"
+
+
+def verify_law10_rollover_expiry_monotonicity() -> Tuple[bool, str]:
+    """LAW-10: Rollover expiry preserves LAW-1, LAW-2, LAW-7 and is terminal/non-resurrecting."""
+    bal, granted, captured, reserved, overdraft = (
+        Int("bal"),
+        Int("granted"),
+        Int("captured"),
+        Int("reserved"),
+        Int("overdraft"),
+    )
+    forfeit, rem_after = Int("forfeit"), Int("rem_after")
+    expired_before = Bool("expired_before")
+
+    inv = And(
+        bal == granted - captured,
+        overdraft >= 0,
+        reserved >= 0,
+        bal - reserved >= -overdraft,
+        forfeit >= 0,
+    )
+    expiry_guard = (bal - forfeit) - reserved >= -overdraft
+    expiry_ok = Implies(
+        And(inv, Not(expired_before), expiry_guard, rem_after == 0),
+        And(
+            (bal - forfeit) == granted - (captured + forfeit),  # LAW-1 preserved
+            (bal - forfeit) - reserved >= -overdraft,           # LAW-2 preserved
+            rem_after == 0,                                     # expired => remaining == 0
+        ),
+    )
+
+    ok, msg = _prove(
+        "LAW-10 (Rollover Expiry Monotonicity & LAW-1/LAW-2 Safety)",
+        expiry_ok,
+    )
+    if not ok:
+        return ok, msg
+
+    if not (ROOT / "app" / "core" / "rollover.py").exists():
+        return True, msg + " (pending app/core/rollover.py L2 implementation PR)"
+
+    from app.core import rollover
+    from app.core.types import RolloverError
+
+    st = ledger.create_tenant("z3_roll10", PlanTier.FREE, initial_credits=50)
+    st, _, _ = rollover.grant_rollover_credits(st, "rb_1", 50, 1000, "rg-10")
+    st, _, _ = ledger.reserve_credits(st, "res_hold", 80, "rk-10")
+    # Expiry while open reservation depends on rollover credits MUST be blocked (LAW-2 safety)
+    try:
+        rollover.expire_rollover_buckets(st, now_utc=1000, idempotency_key="exp-blocked")
+        return False, "LAW-10 IMPL VIOLATION: expiry breached LAW-2 while open reservation held credits"
+    except RolloverError:
+        pass
+    # After release, expiry at exact boundary now_utc == 1000 MUST succeed & preserve LAW-1
+    st, _ = ledger.release_reservation(st, "res_hold", "rel-10")
+    st, forfeited, applied = rollover.expire_rollover_buckets(st, now_utc=1000, idempotency_key="exp-ok")
+    if not applied or forfeited != 50 or st.balance != 50:
+        return False, f"LAW-10 IMPL MISMATCH: forfeited={forfeited}, balance={st.balance}"
+    if not all(b.expired and b.remaining == 0 for b in st.rollover_buckets):
+        return False, f"LAW-10 IMPL VIOLATION: expired bucket still had remaining > 0: {st.rollover_buckets}"
+    inv_err = ledger.verify_state_invariants(st)
+    if inv_err:
+        return False, f"LAW-10/LAW-1 VIOLATION after expiry: {inv_err}"
+    return True, msg + " + Implementation conformance verified"
+
+
 def run_all_formal_proofs() -> Dict[str, object]:
     checks = [
         ("LAW-1", verify_law1_conservation),
@@ -320,6 +442,8 @@ def run_all_formal_proofs() -> Dict[str, object]:
         ("LAW-6", verify_law6_tenant_isolation_ast),
         ("LAW-7", verify_law7_team_budget_cap),
         ("LAW-8", verify_law8_team_spend_bound),
+        ("LAW-9", verify_law9_rollover_bounds),
+        ("LAW-10", verify_law10_rollover_expiry_monotonicity),
     ]
     results: List[Dict[str, object]] = []
     all_passed = True

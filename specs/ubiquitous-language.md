@@ -14,3 +14,6 @@
 | **Idempotency Key** | `idempotency_key` (`str`) | 同一リクエストの再送（リトライ・Webhook重複）による二重計上を防ぐ一意キー。 |
 | **Invoice** | `Invoice` (`draft` → `issued` → `paid` / `voided`) | 月次または都度請求書。状態遷移は一方向かつ有限状態機械に従う。 |
 | **Quota Alert** | `AlertThreshold` (80%, 100%) | 消費率が閾値を超えた際に外部通知（Slack DTU）へ発火される冪等なアラートイベント。 |
+| **Rollover Bucket** | `RolloverBucket` | 有効期限（UTC epoch 秒）と残額・失効フラグを持つ繰越クレジット枠。 |
+| **Rollover Grant** | `grant_rollover_credits` | 有効期限付き繰越クレジットを台帳残高およびバケットへ冪等付与する操作。 |
+| **Rollover Expiry** | `expire_rollover_buckets` | `expires_at_utc <= now_utc` の未消費繰越枠を `LAW-1`/`LAW-2` を保ちつつ不可逆失効させる操作。 |
