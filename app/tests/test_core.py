@@ -425,3 +425,54 @@ class TeamBudgetStateMachine(RuleBasedStateMachine):
 
 TestLedgerStateful = LedgerStateMachine.TestCase
 TestTeamBudgetStateful = TeamBudgetStateMachine.TestCase
+
+
+def test_rollover_fifo_expiry_and_open_reservation_guard() -> None:
+    from app.core import rollover
+    from app.core.types import RolloverError
+
+    s = ledger.create_tenant("t_roll", PlanTier.FREE, initial_credits=50)
+    s, b1, app1 = rollover.grant_rollover_credits(s, "rb_1", 30, 1000, "rg1")
+    s, b2, app2 = rollover.grant_rollover_credits(s, "rb_2", 40, 2000, "rg2")
+    assert app1 and app2 and b1.remaining == 30 and b2.remaining == 40 and s.balance == 120
+
+    # FIFO consumption across buckets
+    s, _, _ = ledger.reserve_credits(s, "r1", 50, "rk1")
+    s, _, _ = ledger.capture_reservation(s, "r1", 45, "ck1", now_utc=500)
+    bmap = {b.bucket_id: b for b in s.rollover_buckets}
+    assert bmap["rb_1"].remaining == 0 and bmap["rb_2"].remaining == 25
+    assert ledger.verify_state_invariants(s) is None
+
+    # Open reservation blocks unsafe expiry (LAW-2)
+    s, _, _ = ledger.reserve_credits(s, "r2", 60, "rk2")
+    with pytest.raises(RolloverError):
+        rollover.expire_rollover_buckets(s, now_utc=2000, idempotency_key="exp_block")
+
+    # Release then expire cleanly preserving LAW-1
+    s, _ = ledger.release_reservation(s, "r2", "rel2")
+    s, forfeited, applied = rollover.expire_rollover_buckets(s, now_utc=2000, idempotency_key="exp_ok")
+    assert applied and forfeited == 25 and s.balance == 50
+    assert ledger.verify_state_invariants(s) is None
+
+
+@given(
+    g1=st.integers(min_value=1, max_value=500),
+    g2=st.integers(min_value=1, max_value=500),
+    actual=st.integers(min_value=0, max_value=1000),
+)
+@settings(max_examples=80)
+def test_pbt_rollover_fifo_and_expiry_invariants(g1: int, g2: int, actual: int) -> None:
+    from app.core import rollover
+
+    s = ledger.create_tenant("t_pbt_roll", PlanTier.PRO, initial_credits=100)
+    s, _, _ = rollover.grant_rollover_credits(s, "b1", g1, 1000, "k1")
+    s, _, _ = rollover.grant_rollover_credits(s, "b2", g2, 2000, "k2")
+    cap = min(actual, g1 + g2)
+    if cap > 0:
+        s, _, _ = ledger.reserve_credits(s, "r1", cap, "rk1")
+        s, _, _ = ledger.capture_reservation(s, "r1", cap, "ck1", now_utc=500)
+    assert ledger.verify_state_invariants(s) is None
+    s, forfeited, _ = rollover.expire_rollover_buckets(s, now_utc=2000, idempotency_key="ek1")
+    assert forfeited == (g1 + g2) - cap
+    assert s.balance == 100
+    assert ledger.verify_state_invariants(s) is None

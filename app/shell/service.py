@@ -5,8 +5,8 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from app.core import budgets, ledger
-from app.core.types import Invoice, PlanTier, Reservation, TeamBudget, TenantState
+from app.core import budgets, ledger, rollover
+from app.core.types import Invoice, PlanTier, Reservation, RolloverBucket, TeamBudget, TenantState
 from app.shell.repository import TenantRepository
 
 
@@ -100,11 +100,12 @@ class QuotaPulseService:
         reservation_id: str,
         actual_amount: int,
         idempotency_key: str,
+        now_utc: int = 0,
     ) -> Tuple[TenantState, bool]:
         with self._lock_for(tenant_id):
             state = self.get_tenant(tenant_id)
             new_state, alerts, applied = ledger.capture_reservation(
-                state, reservation_id, actual_amount, idempotency_key
+                state, reservation_id, actual_amount, idempotency_key, now_utc=now_utc
             )
             if applied:
                 self.repo.save(new_state)
@@ -169,11 +170,12 @@ class QuotaPulseService:
         reservation_id: str,
         actual_amount: int,
         idempotency_key: str,
+        now_utc: int = 0,
     ) -> Tuple[TenantState, bool]:
         with self._lock_for(tenant_id):
             state = self.get_tenant(tenant_id)
             new_state, alerts, applied = budgets.capture_team_reservation(
-                state, reservation_id, actual_amount, idempotency_key
+                state, reservation_id, actual_amount, idempotency_key, now_utc=now_utc
             )
             if applied:
                 self.repo.save(new_state)
@@ -203,6 +205,38 @@ class QuotaPulseService:
             if applied:
                 self.repo.save(new_state)
             return new_state, applied
+
+    def grant_rollover_credits(
+        self,
+        tenant_id: str,
+        bucket_id: str,
+        amount: int,
+        expires_at_utc: int,
+        idempotency_key: str,
+    ) -> Tuple[TenantState, RolloverBucket, bool]:
+        with self._lock_for(tenant_id):
+            state = self.get_tenant(tenant_id)
+            new_state, bucket, applied = rollover.grant_rollover_credits(
+                state, bucket_id, amount, expires_at_utc, idempotency_key
+            )
+            if applied:
+                self.repo.save(new_state)
+            return new_state, bucket, applied
+
+    def expire_rollover_buckets(
+        self,
+        tenant_id: str,
+        now_utc: int,
+        idempotency_key: str,
+    ) -> Tuple[TenantState, int, bool]:
+        with self._lock_for(tenant_id):
+            state = self.get_tenant(tenant_id)
+            new_state, forfeited, applied = rollover.expire_rollover_buckets(
+                state, now_utc, idempotency_key
+            )
+            if applied:
+                self.repo.save(new_state)
+            return new_state, forfeited, applied
 
     def create_and_issue_invoice(
         self, tenant_id: str, invoice_id: str, amount_cents: int, idempotency_key: str

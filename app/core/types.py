@@ -38,6 +38,10 @@ class TeamBudgetError(DomainError):
     """Raised on team sub-budget lookup, cap, or bound violations."""
 
 
+class RolloverError(DomainError):
+    """Raised on rollover bucket lookup, expiry guard, or invariant violations."""
+
+
 class PlanTier(str, Enum):
     FREE = "free"
     PRO = "pro"
@@ -85,7 +89,7 @@ ALLOWED_INVOICE_TRANSITIONS: Dict[InvoiceStatus, FrozenSet[InvoiceStatus]] = {
 class LedgerEntry:
     entry_id: str
     tenant_id: str
-    kind: str  # "grant" | "capture" | "refund"
+    kind: str  # "grant" | "capture" | "refund" | "expire"
     delta: int  # positive for grant/refund, negative for capture
     idempotency_key: str
     reason: str = ""
@@ -133,6 +137,15 @@ class TeamBudget:
 
 
 @dataclass(frozen=True)
+class RolloverBucket:
+    bucket_id: str
+    initial_amount: int
+    remaining: int
+    expires_at_utc: int
+    expired: bool = False
+
+
+@dataclass(frozen=True)
 class TenantState:
     tenant_id: str
     plan: PlanTier
@@ -144,6 +157,7 @@ class TenantState:
     reservations: Tuple[Reservation, ...] = ()
     invoices: Tuple[Invoice, ...] = ()
     team_budgets: Tuple[TeamBudget, ...] = ()
+    rollover_buckets: Tuple[RolloverBucket, ...] = ()
     processed_keys: FrozenSet[str] = field(default_factory=frozenset)
     emitted_alerts: FrozenSet[str] = field(default_factory=frozenset)
     billing_period: str = "2026-12"

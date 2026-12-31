@@ -9,7 +9,7 @@ Every function in this module is pure:
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 from app.core import ledger
 from app.core.types import (
@@ -145,11 +145,119 @@ def reserve_team_credits(
     return final_state, tagged_res, True
 
 
+def settle_team_on_capture(
+    state: TenantState,
+    team_id: str,
+    reserved_amount: int,
+    actual_amount: int,
+    emitted: Set[str],
+) -> Tuple[Tuple[TeamBudget, ...], List[AlertEvent], Set[str]]:
+    """Pure team-budget settlement & 90% team alert helper called from ledger.capture_reservation."""
+    team_idx, team = _find_team(state, team_id)
+    if team is None or team_idx is None:
+        raise TeamBudgetError(f"team budget not found: {team_id}")
+    if team.reserved < reserved_amount:
+        raise TeamBudgetError(
+            f"team {team.team_id} reserved ({team.reserved}) < reservation ({reserved_amount})"
+        )
+    new_team_reserved = team.reserved - reserved_amount
+    new_team_spent = team.spent + actual_amount
+    if new_team_spent + new_team_reserved > team.cap_credits:
+        raise TeamBudgetError(
+            f"team {team.team_id} bound exceeded after capture: "
+            f"spent={new_team_spent}, reserved={new_team_reserved}, cap={team.cap_credits}"
+        )
+    updated_team = replace(team, reserved=new_team_reserved, spent=new_team_spent)
+    new_teams = (
+        state.team_budgets[:team_idx]
+        + (updated_team,)
+        + state.team_budgets[team_idx + 1 :]
+    )
+    alerts: List[AlertEvent] = []
+    if updated_team.cap_credits > 0:
+        team_usage_pct = (updated_team.spent / updated_team.cap_credits) * 100.0
+        team_period_key = f"{state.billing_period}:team:{updated_team.team_id}"
+        team_alert_key = f"{team_period_key}:90"
+        if team_usage_pct >= 90.0 and team_alert_key not in emitted:
+            emitted.add(team_alert_key)
+            alerts.append(
+                AlertEvent(
+                    tenant_id=state.tenant_id,
+                    threshold_pct=90,
+                    usage_pct=round(team_usage_pct, 2),
+                    period_key=team_period_key,
+                )
+            )
+    return new_teams, alerts, emitted
+
+
+def settle_team_on_release(
+    state: TenantState,
+    team_id: str,
+    reserved_amount: int,
+) -> Tuple[TeamBudget, ...]:
+    """Pure team-budget release helper called from ledger.release_reservation."""
+    team_idx, team = _find_team(state, team_id)
+    if team is None or team_idx is None:
+        raise TeamBudgetError(f"team budget not found: {team_id}")
+    if team.reserved < reserved_amount:
+        raise TeamBudgetError(
+            f"team {team.team_id} reserved ({team.reserved}) < reservation ({reserved_amount})"
+        )
+    updated_team = replace(team, reserved=team.reserved - reserved_amount)
+    return (
+        state.team_budgets[:team_idx]
+        + (updated_team,)
+        + state.team_budgets[team_idx + 1 :]
+    )
+
+
+def verify_team_only_invariants(state: TenantState) -> Optional[str]:
+    """Verify LAW-7 and LAW-8 team sub-budget invariants."""
+    from app.core.types import ReservationStatus
+
+    seen_teams: Set[str] = set()
+    total_caps = 0
+    for team in state.team_budgets:
+        if team.team_id in seen_teams:
+            return f"LAW-7 violation: duplicate team_id={team.team_id}"
+        seen_teams.add(team.team_id)
+        if team.cap_credits <= 0:
+            return f"LAW-7 violation: team {team.team_id} cap_credits={team.cap_credits} <= 0"
+        if team.spent < 0:
+            return f"LAW-8 violation: team {team.team_id} spent={team.spent} < 0"
+        if team.reserved < 0:
+            return f"LAW-8 violation: team {team.team_id} reserved={team.reserved} < 0"
+        if team.spent + team.reserved > team.cap_credits:
+            return (
+                f"LAW-8 violation: team {team.team_id} spent({team.spent}) + "
+                f"reserved({team.reserved}) > cap({team.cap_credits})"
+            )
+        team_open_sum = sum(
+            r.amount
+            for r in state.reservations
+            if r.status == ReservationStatus.OPEN and r.team_id == team.team_id
+        )
+        if team.reserved != team_open_sum:
+            return (
+                f"LAW-8 violation: team {team.team_id} reserved={team.reserved} "
+                f"!= open_sum={team_open_sum}"
+            )
+        total_caps += team.cap_credits
+    if total_caps > state.total_granted:
+        return (
+            f"LAW-7 violation: sum(team caps)={total_caps} > "
+            f"total_granted={state.total_granted}"
+        )
+    return None
+
+
 def capture_team_reservation(
     state: TenantState,
     reservation_id: str,
     actual_amount: int,
     idempotency_key: str,
+    now_utc: int = 0,
 ) -> Tuple[TenantState, Tuple[AlertEvent, ...], bool]:
     """Capture an open reservation and update its linked team sub-budget & 90% alert."""
     return ledger.capture_reservation(
@@ -157,6 +265,7 @@ def capture_team_reservation(
         reservation_id=reservation_id,
         actual_amount=actual_amount,
         idempotency_key=idempotency_key,
+        now_utc=now_utc,
     )
 
 
