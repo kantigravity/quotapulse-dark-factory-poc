@@ -9,16 +9,37 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Dict
+from typing import Any, Dict, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def generate_custom_project(dest: Path, app_name: str, owner: str = "your-github-handle") -> Dict[str, str]:
+def generate_custom_project(
+    dest: Path,
+    app_name: str,
+    owner: str = "your-github-handle",
+    from_explore: Optional[Path] = None,
+    override_fit_reason: Optional[str] = None,
+) -> Dict[str, Any]:
     slug = app_name.strip().lower().replace(" ", "-")
     dest = dest.resolve()
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"Target directory is not empty: {dest}")
+
+    graduation_result: Optional[Dict[str, Any]] = None
+    if from_explore is not None:
+        import graduation  # noqa: E402
+
+        graduation_result = graduation.graduate_bundle(
+            from_explore,
+            repo_root=ROOT,
+            override_fit_reason=override_fit_reason,
+        )
+        if not graduation_result.get("graduated"):
+            raise ValueError(
+                f"Cannot scaffold from exploration bundle: status={graduation_result.get('status')} "
+                f"details={graduation_result.get('blockers') or graduation_result.get('message') or graduation_result.get('errors')}"
+            )
 
     # 1. Create standard 6-layer directory layout
     for sub in [
@@ -44,6 +65,8 @@ def generate_custom_project(dest: Path, app_name: str, owner: str = "your-github
         ".gitignore",
         "factory/cli.py",
         "factory/blueprint.py",
+        "factory/explore.py",
+        "factory/graduation.py",
         "factory/reviewers.py",
         "factory/semantic_reviewer.py",
         "factory/sandbox.py",
@@ -100,13 +123,29 @@ project:
     - holdout/scenarios.py
     - specs/laws/domain_laws.py
     - factory/policies/boundary-policy.json
+
+exploration:
+  laneDir: explore
+  defaultTtlDays: 14
+  mainForbiddenPrefixes:
+    - "explore/"
 """,
         encoding="utf-8",
     )
 
-    # 4. Generate a clean, minimal, runnable starter Target Project (Seat / Wallet Counter SaaS)
-    (dest / "specs" / "app-spec.md").write_text(
-        f"""# NLSpec: {app_name} (Starter Verification Project)
+    # 4. Generate a clean, minimal, runnable starter Target Project (or inject graduated 0->1 spec)
+    if graduation_result is not None:
+        stage_dir = Path(graduation_result["staging_dir"])
+        shutil.copy2(stage_dir / "nlspec_candidate.md", dest / "specs" / "app-spec.md")
+        shutil.copy2(stage_dir / "ubiquitous_language_patch.md", dest / "specs" / "ubiquitous-language.md")
+        shutil.copy2(stage_dir / "holdout_seeds.py", dest / "holdout" / "graduation_seeds.py")
+        shutil.copy2(stage_dir / "laws_draft.py", dest / "specs" / "laws" / "graduation_laws_draft.py")
+        grad_out = dest / ".factory-runs" / "graduation"
+        grad_out.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(stage_dir / "graduation_receipt.json", grad_out / "initial_graduation_receipt.json")
+    else:
+        (dest / "specs" / "app-spec.md").write_text(
+            f"""# NLSpec: {app_name} (Starter Verification Project)
 
 ## 1. 機能要件（Functional Specification）
 - テナント単位のクレジット残高管理（`deposit`, `spend`）を提供する最小検証用SaaSコア。
@@ -121,8 +160,8 @@ project:
 ## 3. 確定済みビジネス方針
 - 課金端数は `floor`（切り捨て）を採用し、請求期間境界は `UTC 00:00` を基準とする。
 """,
-        encoding="utf-8",
-    )
+            encoding="utf-8",
+        )
 
     (dest / "app" / "__init__.py").write_text(f'"""{app_name} package."""\n', encoding="utf-8")
     (dest / "app" / "core" / "__init__.py").write_text('"""Pure functional domain core."""\n', encoding="utf-8")
@@ -455,4 +494,10 @@ git init -b main
         manifest_lines.append(f"{h}  {rel}")
     (dest / "holdout" / "manifest.sha256").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
 
-    return {"project_dir": str(dest), "app_name": app_name, "owner": owner}
+    return {
+        "project_dir": str(dest),
+        "app_name": app_name,
+        "owner": owner,
+        "graduated_from": str(from_explore) if from_explore else None,
+        "graduation_receipt_sha256": graduation_result.get("receipt_sha256") if graduation_result else None,
+    }

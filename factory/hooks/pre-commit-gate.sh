@@ -6,10 +6,11 @@ PY="$ROOT_DIR/.venv/bin/python3"
 if [[ ! -x "$PY" ]]; then
   PY="python3"
 fi
+ACTOR="${FACTORY_ACTOR:-agent}"
 CHANGED=$(git -C "$ROOT_DIR" diff --cached --name-only || true)
 if [[ -n "$CHANGED" ]]; then
   # shellcheck disable=SC2086
-  exec "$PY" "$ROOT_DIR/factory/runner/factory_runner.py" --changed $CHANGED
+  exec "$PY" "$ROOT_DIR/factory/runner/factory_runner.py" --actor "$ACTOR" --changed $CHANGED
 else
-  exec "$PY" "$ROOT_DIR/factory/runner/factory_runner.py"
+  exec "$PY" "$ROOT_DIR/factory/runner/factory_runner.py" --actor "$ACTOR"
 fi

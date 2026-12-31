@@ -10,6 +10,9 @@
     "factory/policies/",
     "factory/hooks/"
   ],
+  "mainForbiddenPrefixes": [
+    "explore/"
+  ],
   "forbiddenImportsInCore": [
     "sqlite3",
     "urllib",

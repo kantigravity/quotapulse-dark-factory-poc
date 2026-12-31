@@ -58,15 +58,21 @@ def classify_paths(changed_paths: List[str]) -> Dict[str, Any]:
     blocked = False
     reasons: List[str] = []
 
+    main_forbidden = POLICY.get("mainForbiddenPrefixes", ["explore/"])
     for raw in changed_paths:
         p = raw.lstrip("./")
-        if any(p.startswith(pref) for pref in POLICY["agentForbiddenWritePrefixes"]):
+        if any(p.startswith(pref) for pref in main_forbidden):
+            tier = "E_EXPLORE_BLOCKED_ON_MAIN"
+            stop_gate = True
+            blocked = True
+            reasons.append(f"EXPLORE_ARTIFACT_ON_MAIN: {p} is disposable exploration spike (distill via graduate, never merge to main)")
+        elif any(p.startswith(pref) for pref in POLICY["agentForbiddenWritePrefixes"]):
             tier = "L3"
             stop_gate = True
             blocked = True
             reasons.append(f"FORBIDDEN_BOUNDARY: {p} is agent-immutable (L3)")
         elif p.startswith("app/core/") or p == "specs/quota-pulse-spec.md":
-            if tier not in ("L3",):
+            if tier not in ("L3", "E_EXPLORE_BLOCKED_ON_MAIN"):
                 tier = "L2"
             stop_gate = True
             reasons.append(f"HIGH_RISK_DOMAIN: {p} requires Human Stop Gate (L2)")

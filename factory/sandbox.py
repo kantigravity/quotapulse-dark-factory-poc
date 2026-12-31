@@ -42,6 +42,7 @@ IGNORED_TOP_DIRS = {
     "__pycache__",
     ".mypy_cache",
     ".factory-runs",
+    "explore",
     "node_modules",
     "target",
 }
