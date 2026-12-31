@@ -112,3 +112,64 @@ def test_ci_workflow_two_job_dark_automerge_guards() -> None:
     script_text = am["steps"][0]["with"]["script"]
     assert "sha: headSha" in script_text
     assert 'merge_method: "squash"' in script_text
+
+
+def test_decision_brief_questions_are_context_aware() -> None:
+    """Decision Brief must tailor the 3 human questions to change category (no billing boilerplate on factory PRs)."""
+    sys.path.insert(0, str(ROOT / "factory" / "runner"))
+    import factory_runner  # noqa: E402
+
+    def _fake_data(paths, risk_tier, actor="agent"):
+        return {
+            "decision": "OPERATOR_L3_AWAITING_REVIEW" if risk_tier == "L3" else "AWAITING_HUMAN_STOP_GATE",
+            "actor": actor,
+            "changed_paths": paths,
+            "all_harness_green": True,
+            "total_duration_ms": 100.0,
+            "receipt_sha256": "0" * 64,
+            "risk_assessment": {
+                "risk_tier": risk_tier,
+                "human_stop_gate_required": True,
+                "agent_write_blocked": risk_tier == "L3",
+                "reasons": [f"TEST: {p}" for p in paths],
+            },
+            "stages": {
+                "boundary": {"passed": True, "violations": []},
+                "arch": {"passed": True, "checked_files": [], "warnings": [], "violations": []},
+                "formal": {"passed": True, "duration_ms": 10.0, "result": {"proofs": []}},
+                "pbt": {"passed": True, "duration_ms": 10.0},
+                "holdout": {"passed": True, "result": {"satisfaction_score": 1.0, "passed_count": 12, "total_scenarios": 12, "scenarios": []}},
+            },
+        }
+
+    # 1. Governance / Factory / CI PR -> NO billing/refund boilerplate!
+    gov_brief = factory_runner.render_decision_brief(
+        _fake_data(["factory/cli.py", ".github/workflows/dark-factory-harness.yml", "mcp-server/factory_mcp_server.py"], "L2")
+    )
+    assert "課金丸め規則" not in gov_brief
+    assert "返金方針" not in gov_brief
+    assert "自動マージ条件" in gov_brief
+    assert "`holdout/` 遮断" in gov_brief
+
+    # 2. Operator L3 Sealed Harness PR -> Z3/Holdout/manifest/2-stage separation questions
+    l3_brief = factory_runner.render_decision_brief(
+        _fake_data(["holdout/scenarios.py", "specs/laws/credit_ledger_laws.py", "holdout/manifest.sha256"], "L3", actor="operator")
+    )
+    assert "課金丸め規則" not in l3_brief
+    assert "manifest.sha256" in l3_brief
+    assert "2段階パイプライン分離" in l3_brief
+
+    # 3. Domain Core / NLSpec PR -> Domain billing/cross-API/LAW questions
+    dom_brief = factory_runner.render_decision_brief(
+        _fake_data(["app/core/rollover.py", "specs/quota-pulse-spec.md"], "L2")
+    )
+    assert "課金丸め規則" in dom_brief
+    assert "クロスAPI整合性" in dom_brief
+
+    # 4. Mixed Domain + Factory PR -> Combined review questions
+    mix_brief = factory_runner.render_decision_brief(
+        _fake_data(["app/core/rollover.py", "factory/cli.py"], "L2")
+    )
+    assert "複合変更" in mix_brief
+    assert "責務分離の妥当性" in mix_brief
+
