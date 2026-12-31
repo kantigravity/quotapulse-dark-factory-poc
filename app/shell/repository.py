@@ -14,6 +14,7 @@ from app.core.types import (
     PlanTier,
     Reservation,
     ReservationStatus,
+    RolloverBucket,
     TeamBudget,
     TenantState,
 )
@@ -73,6 +74,16 @@ def _serialize_state(state: TenantState) -> str:
             }
             for tb in state.team_budgets
         ],
+        "rollover_buckets": [
+            {
+                "bucket_id": rb.bucket_id,
+                "initial_amount": rb.initial_amount,
+                "remaining": rb.remaining,
+                "expires_at_utc": rb.expires_at_utc,
+                "expired": rb.expired,
+            }
+            for rb in state.rollover_buckets
+        ],
     }
     return json.dumps(payload, ensure_ascii=False)
 
@@ -121,6 +132,16 @@ def _deserialize_state(raw: str) -> TenantState:
                 spent=tb["spent"],
             )
             for tb in d.get("team_budgets", [])
+        ),
+        rollover_buckets=tuple(
+            RolloverBucket(
+                bucket_id=rb["bucket_id"],
+                initial_amount=rb["initial_amount"],
+                remaining=rb["remaining"],
+                expires_at_utc=rb["expires_at_utc"],
+                expired=bool(rb.get("expired", False)),
+            )
+            for rb in d.get("rollover_buckets", [])
         ),
     )
 

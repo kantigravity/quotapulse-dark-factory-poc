@@ -141,6 +141,7 @@ def capture_reservation(
     reservation_id: str,
     actual_amount: int,
     idempotency_key: str,
+    now_utc: int = 0,
 ) -> Tuple[TenantState, Tuple[AlertEvent, ...], bool]:
     """Settle an open reservation with actual_amount in [0, reserved_amount]."""
     if not idempotency_key:
@@ -212,44 +213,18 @@ def capture_reservation(
 
     new_team_budgets = state.team_budgets
     if target.team_id:
-        team_idx = next(
-            (i for i, t in enumerate(state.team_budgets) if t.team_id == target.team_id),
-            None,
+        from app.core.budgets import settle_team_on_capture
+
+        new_team_budgets, team_alerts, emitted = settle_team_on_capture(
+            state, target.team_id, target.amount, actual_amount, emitted
         )
-        if team_idx is None:
-            raise TeamBudgetError(f"team budget not found: {target.team_id}")
-        team = state.team_budgets[team_idx]
-        if team.reserved < target.amount:
-            raise TeamBudgetError(
-                f"team {team.team_id} reserved ({team.reserved}) < reservation ({target.amount})"
-            )
-        new_team_reserved = team.reserved - target.amount
-        new_team_spent = team.spent + actual_amount
-        if new_team_spent + new_team_reserved > team.cap_credits:
-            raise TeamBudgetError(
-                f"team {team.team_id} bound exceeded after capture: "
-                f"spent={new_team_spent}, reserved={new_team_reserved}, cap={team.cap_credits}"
-            )
-        updated_team = replace(team, reserved=new_team_reserved, spent=new_team_spent)
-        new_team_budgets = (
-            state.team_budgets[:team_idx]
-            + (updated_team,)
-            + state.team_budgets[team_idx + 1 :]
-        )
-        if updated_team.cap_credits > 0:
-            team_usage_pct = (updated_team.spent / updated_team.cap_credits) * 100.0
-            team_period_key = f"{state.billing_period}:team:{updated_team.team_id}"
-            team_alert_key = f"{team_period_key}:90"
-            if team_usage_pct >= 90.0 and team_alert_key not in emitted:
-                emitted.add(team_alert_key)
-                alerts.append(
-                    AlertEvent(
-                        tenant_id=state.tenant_id,
-                        threshold_pct=90,
-                        usage_pct=round(team_usage_pct, 2),
-                        period_key=team_period_key,
-                    )
-                )
+        alerts.extend(team_alerts)
+
+    from app.core.rollover import consume_rollover_fifo
+
+    new_rollover_buckets, _ = consume_rollover_fifo(
+        state.rollover_buckets, actual_amount, now_utc=now_utc
+    )
 
     new_state = replace(
         state,
@@ -259,6 +234,7 @@ def capture_reservation(
         entries=new_entries,
         reservations=new_reservations,
         team_budgets=new_team_budgets,
+        rollover_buckets=new_rollover_buckets,
         processed_keys=state.processed_keys | {scoped_key},
         emitted_alerts=frozenset(emitted),
     )
@@ -293,23 +269,9 @@ def release_reservation(
 
     new_team_budgets = state.team_budgets
     if target.team_id:
-        team_idx = next(
-            (i for i, t in enumerate(state.team_budgets) if t.team_id == target.team_id),
-            None,
-        )
-        if team_idx is None:
-            raise TeamBudgetError(f"team budget not found: {target.team_id}")
-        team = state.team_budgets[team_idx]
-        if team.reserved < target.amount:
-            raise TeamBudgetError(
-                f"team {team.team_id} reserved ({team.reserved}) < reservation ({target.amount})"
-            )
-        updated_team = replace(team, reserved=team.reserved - target.amount)
-        new_team_budgets = (
-            state.team_budgets[:team_idx]
-            + (updated_team,)
-            + state.team_budgets[team_idx + 1 :]
-        )
+        from app.core.budgets import settle_team_on_release
+
+        new_team_budgets = settle_team_on_release(state, target.team_id, target.amount)
 
     updated_res = replace(target, status=ReservationStatus.RELEASED)
     new_reservations = (
@@ -360,37 +322,10 @@ def verify_state_invariants(state: TenantState) -> Optional[str]:
         if inv.tenant_id != state.tenant_id:
             return f"LAW-6 violation: foreign invoice tenant={inv.tenant_id}"
 
-    seen_teams = set()
-    total_caps = 0
-    for team in state.team_budgets:
-        if team.team_id in seen_teams:
-            return f"LAW-7 violation: duplicate team_id={team.team_id}"
-        seen_teams.add(team.team_id)
-        if team.cap_credits <= 0:
-            return f"LAW-7 violation: team {team.team_id} cap_credits={team.cap_credits} <= 0"
-        if team.spent < 0:
-            return f"LAW-8 violation: team {team.team_id} spent={team.spent} < 0"
-        if team.reserved < 0:
-            return f"LAW-8 violation: team {team.team_id} reserved={team.reserved} < 0"
-        if team.spent + team.reserved > team.cap_credits:
-            return (
-                f"LAW-8 violation: team {team.team_id} spent({team.spent}) + "
-                f"reserved({team.reserved}) > cap({team.cap_credits})"
-            )
-        team_open_sum = sum(
-            r.amount
-            for r in state.reservations
-            if r.status == ReservationStatus.OPEN and r.team_id == team.team_id
-        )
-        if team.reserved != team_open_sum:
-            return (
-                f"LAW-8 violation: team {team.team_id} reserved={team.reserved} "
-                f"!= open_sum={team_open_sum}"
-            )
-        total_caps += team.cap_credits
-    if total_caps > state.total_granted:
-        return (
-            f"LAW-7 violation: sum(team caps)={total_caps} > "
-            f"total_granted={state.total_granted}"
-        )
-    return None
+    from app.core.budgets import verify_team_only_invariants
+    from app.core.rollover import verify_rollover_invariants
+
+    team_err = verify_team_only_invariants(state)
+    if team_err:
+        return team_err
+    return verify_rollover_invariants(state)
