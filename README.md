@@ -67,9 +67,11 @@ git init -b main
 | 対象 | コマンド | 用途 |
 | :--- | :--- | :--- |
 | **環境構築・再現** | `./factory-ctl init` | `.venv`・依存パッケージ・pre-commitフック一括導入＋Doctor実行 |
-| **環境構築・再現** | `./factory-ctl verify-all [--full]` | Doctor + Spec Pre-Flight + Blueprint/ハイブリッドレビュー + 物理隔離スモーク + 実証実験（`--full`で全28実験）を一括実行 |
-| **環境構築・再現** | `./factory-ctl new-project <dir> --name <App>` | 独立したファクトリー＋独自検証プロジェクトを新規生成 |
-| **設置運営者** | `./factory-ctl doctor` | 7項目健全性診断（MCP Holdout遮断・封印・Arch余力85%警告・Harness Tax） |
+| **環境構築・再現** | `./factory-ctl verify-all [--full]` | Doctor + Spec Pre-Flight + Blueprint/ハイブリッドレビュー + 物理隔離スモーク + 実証実験（`--full`で全35実験）を一括実行 |
+| **環境構築・再現** | `./factory-ctl new-project <dir> --name <App> [--from-explore <path>]` | 独立したファクトリー＋独自検証プロジェクトを新規生成（0→1 探索バンドルからの蒸留投入に対応） |
+| **探索・蒸留** | `./factory-ctl explore init\|status\|check\|prune\|prompt` | Layer 0 ゼロ・ハーネスタックス探索レーン（Exploration Bundle 生成・越境検査・TTL管理・`/in-your-own-words`/`/reframe` 雛形） |
+| **探索・蒸留** | `./factory-ctl graduate --from <id-or-path>` | Factory Fit 経済判定（`KILL`/`THIN_SHIP`/`GRADUATE`）→ 4層仕様蒸留 → `lint-spec 100/100` → SHA-256 Graduation Receipt 発行 |
+| **設置運営者** | `./factory-ctl doctor` | 8項目健全性診断（MCP Holdout遮断・封印・Arch余力85%警告・Harness Tax・探索TTL衛生） |
 | **設置運営者** | `./factory-ctl seal` | L3保護ファイル更新後の SHA-256 マニフェスト差分再封印 |
 | **設置運営者** | `./factory-ctl setup-github --owner U --repo R` | `CODEOWNERS`・5ラベル・`main`ブランチ保護の自動構築 |
 | **設置運営者** | `./factory-ctl scaffold-feature <name>` | 新要件追加時の4層同期チェックリスト出力 |
@@ -88,9 +90,10 @@ git init -b main
 
 ## 実証レポート・詳細ドキュメント
 - **最終総括レポート（全実証統合・良し悪し評価・導入判断基準）**: `docs/final-dark-factory-report.md`
+- **探索レーン＆仕様蒸留ゲート実証レポート（`EX1`–`EX7`・Trial A/B）**: `docs/exploration-lane-validation-report.md`
 - 第三者向け再現・検証手順書: `docs/reproducibility-guide.md`
 - 6層アーキテクチャ＆7種実験検証レポート: `docs/validation-report.md`
 - 4言語比較レポート（Python+Z3 / TypeScript / Rust / Bend 2.0.41）: `docs/polyglot-comparison-report.md`
 - 自律コーディングループ実地レポート: `docs/autonomous-loop-report.md`
 - 設置運営者×利用者 UX検証・改善レポート: `docs/ux-evaluation-and-improvements.md`
-- ADR（技術選定・ストップゲート）: `specs/adr/001-agent-environment-stack.md`, `specs/adr/002-human-stop-gates.md`
+- ADR（技術選定・ストップゲート・探索レーン）: `specs/adr/001-agent-environment-stack.md`, `specs/adr/002-human-stop-gates.md`, `specs/adr/003-exploration-lane-and-graduation-gate.md`

@@ -109,3 +109,21 @@ riskTiers:
     paths: ["holdout/**", "specs/laws/**", "factory/policies/**"]
     humanStopGate: true
     agentEditable: false
+  E_EXPLORE:
+    paths: ["explore/**"]
+    harnessBypass: true
+    mainMergeAllowed: false
+    ttlDays: 14
+
+exploration:
+  laneDir: explore
+  defaultTtlDays: 14
+  mainForbiddenPrefixes:
+    - "explore/"
+  economics:
+    engineer_hourly_usd: 100.0
+    review_hours_saved_per_pr: 0.5
+    operator_monthly_hours: 8.0
+    per_pr_run_cost_usd: 1.50
+    platform_init_cost_usd: 8000.0
+    project_init_cost_usd: 2400.0

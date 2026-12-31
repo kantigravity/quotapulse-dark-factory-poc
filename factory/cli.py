@@ -199,6 +199,24 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         }
     )
 
+    import explore as explore_mod  # noqa: E402
+
+    exp_bundles = explore_mod.list_bundles(ROOT / "explore")
+    expired_exps = [b["exp_id"] for b in exp_bundles if b.get("expired")]
+    checks.append(
+        {
+            "check": "Exploration Studio TTL & hygiene (`explore/`)",
+            "ok": True,
+            "warn": bool(expired_exps),
+            "detail": (
+                f"{len(exp_bundles)} bundle(s), {len(expired_exps)} expired: {', '.join(expired_exps)} "
+                f"(run `./factory-ctl explore prune --apply`)"
+                if expired_exps
+                else f"{len(exp_bundles)} active/tracked bundle(s), 0 expired"
+            ),
+        }
+    )
+
     print("=== Software Dark Factory Doctor (Operator Health Check) ===")
     for item in checks:
         if not item["ok"]:
@@ -271,6 +289,7 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_sandbox_and_day2.py",
                 "experiments/test_merge_queue.py",
                 "experiments/test_semantic_review_boundary.py",
+                "experiments/test_explore_and_graduation.py",
             ]
             pytest_cmd = [factory_runner.PYTHON, "-m", "pytest", *suites, "-v"]
         else:
@@ -280,8 +299,9 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "pytest",
                 "experiments/test_semantic_review_boundary.py",
                 "experiments/test_sandbox_and_day2.py",
+                "experiments/test_explore_and_graduation.py",
                 "-k",
-                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6",
+                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6",
                 "-v",
             ]
         p_res = subprocess.run(pytest_cmd, cwd=str(ROOT))
@@ -297,10 +317,19 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
 def cmd_new_project(args: argparse.Namespace) -> int:
     """Scaffold a standalone Dark Factory + custom starter verification project."""
     dest = Path(args.dest)
-    info = project_generator.generate_custom_project(dest=dest, app_name=args.name, owner=args.owner)
+    from_exp = Path(args.from_explore) if getattr(args, "from_explore", None) else None
+    info = project_generator.generate_custom_project(
+        dest=dest,
+        app_name=args.name,
+        owner=args.owner,
+        from_explore=from_exp,
+        override_fit_reason=getattr(args, "override_fit", None),
+    )
     print(f"=== Generated Standalone Dark Factory Project: {info['app_name']} ===")
     print(f"  Location : {info['project_dir']}")
     print(f"  Owner    : @{info['owner']}")
+    if info.get("graduated_from"):
+        print(f"  Graduated: {info['graduated_from']} (receipt={info['graduation_receipt_sha256'][:16]})")
     print("\nNext steps to boot & verify your new factory:")
     print(f"  cd {info['project_dir']}")
     print("  git init -b main")
@@ -614,10 +643,108 @@ def cmd_queue(args: argparse.Namespace) -> int:
     return 0 if res["all_admitted"] else 1
 
 
+def cmd_explore(args: argparse.Namespace) -> int:
+    import explore as explore_mod  # noqa: E402
+
+    action = args.explore_action
+    if action == "init":
+        mode_map = {"feature": "feature_1_to_10", "greenfield": "greenfield_0_to_1"}
+        dest = Path(args.dest) if args.dest else None
+        res = explore_mod.init_bundle(
+            args.exp_id,
+            dest_root=dest,
+            mode=mode_map.get(args.mode, args.mode),
+            title=args.title,
+            ttl_days=args.ttl,
+            owner=args.owner,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"=== Initialized Exploration Bundle: {res['exp_id']} ===")
+            print(f"  Directory : {res['bundle_dir']}")
+            print(f"  Mode      : {res['mode']} | TTL: {res['ttl_days']} days")
+            print(f"  Files     : {', '.join(res['files'])}")
+            if res["mode"] == "feature_1_to_10":
+                print(f"  Tip       : Work on branch `explore/{res['exp_id']}` (never merge `explore/` to `main`).")
+        return 0
+
+    if action == "status":
+        bundles = explore_mod.list_bundles(Path(args.dir) if args.dir else explore_mod.DEFAULT_EXPLORE_DIR)
+        if args.json:
+            print(json.dumps({"bundles": bundles}, ensure_ascii=False, indent=2))
+        else:
+            print(explore_mod.render_status_pretty(bundles))
+        return 0
+
+    if action == "check":
+        bdir = Path(args.target)
+        if not bdir.exists() and (ROOT / "explore" / args.target).exists():
+            bdir = ROOT / "explore" / args.target
+        res = explore_mod.check_bundle(
+            bdir,
+            changed_paths=args.changed or None,
+            smoke_cmd=args.smoke,
+            repo_root=ROOT,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(explore_mod.render_check_pretty(res))
+        return 0 if res["passed"] else 1
+
+    if action == "prune":
+        res = explore_mod.prune_bundles(
+            Path(args.dir) if args.dir else explore_mod.DEFAULT_EXPLORE_DIR,
+            apply=args.apply,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            mode_lbl = "APPLIED" if args.apply else "DRY-RUN"
+            print(f"=== Exploration Prune ({mode_lbl}) ===")
+            print(f"  Candidates : {len(res['candidates'])} | Kept: {len(res['kept'])}")
+            for c in res["candidates"]:
+                print(f"  - {c['exp_id']}: {c['prune_reason']}")
+            for a in res["archived"]:
+                print(f"  [ARCHIVED] {a['exp_id']} -> {a['archived_to']}")
+        return 0
+
+    if action == "prompt":
+        tmpl = explore_mod.PROMPT_TEMPLATES.get(args.name)
+        if not tmpl:
+            print(f"Unknown prompt template: {args.name}")
+            return 1
+        print(tmpl)
+        return 0
+
+    return 1
+
+
+def cmd_graduate(args: argparse.Namespace) -> int:
+    import graduation as grad_mod  # noqa: E402
+
+    src = Path(args.source)
+    if not src.exists() and (ROOT / "explore" / args.source).exists():
+        src = ROOT / "explore" / args.source
+    out_dir = Path(args.out) if args.out else None
+    res = grad_mod.graduate_bundle(
+        src,
+        repo_root=ROOT,
+        out_dir=out_dir,
+        override_fit_reason=args.override_fit,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(grad_mod.render_graduation_pretty(res))
+    return 0 if res.get("graduated") else 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="factory-ctl",
-        description="Software Dark Factory Unified CLI (Bootstrap, Blueprint, Sandbox, Day-2, Merge Queue, Operator & User UX)",
+        description="Software Dark Factory Unified CLI (Exploration Studio, Graduation Gate, Blueprint, Sandbox, Day-2, Merge Queue)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -627,14 +754,58 @@ def main() -> None:
 
     p_ver = sub.add_parser("verify-all", help="[Bootstrap] Run full third-party verification suite (doctor + lint + blueprint + sandbox + experiments)")
     p_ver.add_argument("--skip-experiments", action="store_true")
-    p_ver.add_argument("--full", action="store_true", help="Run all 28 empirical checks including multi-container Docker suites")
+    p_ver.add_argument("--full", action="store_true", help="Run all 35 empirical checks (E1-E7, T1-T5, SD1-SD6, MQ1-MQ5, C1-C5, EX1-EX7)")
     p_ver.set_defaults(func=cmd_verify_all)
 
     p_new = sub.add_parser("new-project", help="[Bootstrap] Scaffold a standalone Dark Factory + custom verification project")
     p_new.add_argument("dest", help="Destination directory path")
     p_new.add_argument("--name", required=True, help="Target verification SaaS/project name")
     p_new.add_argument("--owner", default=os.environ.get("USER", "your-github-handle"), help="GitHub handle for CODEOWNERS")
+    p_new.add_argument("--from-explore", default=None, help="Optional 0->1 Exploration Bundle path to distill & seed into the new factory")
+    p_new.add_argument("--override-fit", default=None, help="Optional rationale to override THIN_SHIP Factory Fit verdict")
     p_new.set_defaults(func=cmd_new_project)
+
+    p_exp = sub.add_parser("explore", help="[Exploration] Layer 0 zero-harness-tax Exploration Studio (init / status / check / prune / prompt)")
+    exp_sub = p_exp.add_subparsers(dest="explore_action", required=True)
+
+    pe_init = exp_sub.add_parser("init", help="Create a new Exploration Bundle (explore.yaml, hypothesis.md, findings.md, spike/)")
+    pe_init.add_argument("exp_id", help="Exploration ID slug (e.g. exp-credit-rollover)")
+    pe_init.add_argument("--mode", choices=["feature", "greenfield", "feature_1_to_10", "greenfield_0_to_1"], default="feature")
+    pe_init.add_argument("--dest", default=None, help="Optional external directory path (for 0->1 greenfield explorations)")
+    pe_init.add_argument("--title", default=None)
+    pe_init.add_argument("--ttl", type=int, default=14)
+    pe_init.add_argument("--owner", default=os.environ.get("USER", "operator"))
+    pe_init.add_argument("--json", action="store_true")
+    pe_init.set_defaults(func=cmd_explore)
+
+    pe_st = exp_sub.add_parser("status", help="List tracked exploration bundles and TTL remaining")
+    pe_st.add_argument("--dir", default=None)
+    pe_st.add_argument("--json", action="store_true")
+    pe_st.set_defaults(func=cmd_explore)
+
+    pe_chk = exp_sub.add_parser("check", help="Run zero-harness-tax boundary & optional smoke check on an exploration bundle")
+    pe_chk.add_argument("target", help="Exploration ID or bundle path")
+    pe_chk.add_argument("--changed", nargs="*", default=[])
+    pe_chk.add_argument("--smoke", default=None, help="Optional smoke command executed inside spike/")
+    pe_chk.add_argument("--json", action="store_true")
+    pe_chk.set_defaults(func=cmd_explore)
+
+    pe_pr = exp_sub.add_parser("prune", help="Archive killed, graduated, or TTL-expired exploration bundles")
+    pe_pr.add_argument("--dir", default=None)
+    pe_pr.add_argument("--apply", action="store_true", help="Move prunable bundles into .factory-runs/explore-archive/")
+    pe_pr.add_argument("--json", action="store_true")
+    pe_pr.set_defaults(func=cmd_explore)
+
+    pe_prm = exp_sub.add_parser("prompt", help="Print an exploration prompt template (in-your-own-words | reframe)")
+    pe_prm.add_argument("name", choices=["in-your-own-words", "reframe"])
+    pe_prm.set_defaults(func=cmd_explore)
+
+    p_grad = sub.add_parser("graduate", help="[Graduation] Evaluate Factory Fit, distill 4-layer specs, enforce lint-spec 100/100, and emit Receipt")
+    p_grad.add_argument("--from", dest="source", required=True, help="Exploration ID or path (in-repo explore/<id> or external 0->1 dir)")
+    p_grad.add_argument("--out", default=None, help="Optional staging directory (defaults to .factory-runs/graduation/<exp-id>)")
+    p_grad.add_argument("--override-fit", default=None, help="Rationale to override THIN_SHIP economic verdict")
+    p_grad.add_argument("--json", action="store_true")
+    p_grad.set_defaults(func=cmd_graduate)
 
     p_gh = sub.add_parser("setup-github", help="[Operator] Configure CODEOWNERS, 5 labels, and main branch protection on GitHub")
     p_gh.add_argument("--owner", required=True, help="GitHub owner/user or org")
