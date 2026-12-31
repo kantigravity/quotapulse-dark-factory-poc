@@ -12,7 +12,31 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SPEC = ROOT / "specs" / "quota-pulse-spec.md"
+
+
+def default_spec_path(repo_root: Path = ROOT) -> Path:
+    """Resolve active NLSpec path from factory/factory.yaml (QuotaPulse or standalone project)."""
+    yaml_path = repo_root / "factory" / "factory.yaml"
+    if yaml_path.is_file():
+        try:
+            import yaml  # type: ignore
+
+            raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+            spec_rel = (raw.get("project") or {}).get("specPath")
+            if spec_rel:
+                return repo_root / str(spec_rel)
+        except Exception:
+            pass
+    qp = repo_root / "specs" / "quota-pulse-spec.md"
+    if qp.is_file():
+        return qp
+    app_spec = repo_root / "specs" / "app-spec.md"
+    if app_spec.is_file():
+        return app_spec
+    return qp
+
+
+DEFAULT_SPEC = default_spec_path(ROOT)
 
 AMBIGUITY_PATTERNS = [
     (re.compile(r"AMBIGUITY-\d+", re.IGNORECASE), "明示的な曖昧性マーカーが残存"),
@@ -43,7 +67,9 @@ ROUNDING_DECIDED = re.compile(r"(切り捨て|切り上げ|floor|ceil).*(採用|
 TIMEZONE_DECIDED = re.compile(r"(UTC|JST).*(採用|固定|基準とする)", re.IGNORECASE)
 
 
-def lint_spec(spec_path: Path = DEFAULT_SPEC) -> Dict[str, Any]:
+def lint_spec(spec_path: Path | None = None) -> Dict[str, Any]:
+    if spec_path is None:
+        spec_path = default_spec_path(ROOT)
     if not spec_path.exists():
         return {
             "spec_path": str(spec_path),

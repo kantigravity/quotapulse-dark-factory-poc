@@ -346,7 +346,7 @@ def check_bundle(
         if _is_within(bdir, rroot):
             bundle_rel_prefix = bdir.relative_to(rroot).as_posix().rstrip("/") + "/"
         for raw in changed_paths:
-            rel = raw.lstrip("./")
+            rel = raw[2:] if raw.startswith("./") else raw.lstrip("/")
             if bundle_rel_prefix is not None:
                 if not rel.startswith(bundle_rel_prefix):
                     violations.append(

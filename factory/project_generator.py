@@ -77,16 +77,39 @@ def generate_custom_project(
         "factory/spec_linter.py",
         "factory/project_generator.py",
         "factory/runner/factory_runner.py",
-        "factory/policies/boundary-policy.json",
         "factory/hooks/pre-commit-gate.sh",
         "mcp-server/factory_mcp_server.py",
-        ".github/PULL_REQUEST_TEMPLATE.md",
         ".github/workflows/dark-factory-harness.yml",
     ]
     for rel in reusable_files:
         src = ROOT / rel
         dst = dest / rel
         shutil.copy2(src, dst)
+
+    # 2b. Generate parameterized boundary-policy.json & PR template (zero QuotaPulse hardcodes)
+    import json as _json
+
+    policy_obj = _json.loads((ROOT / "factory" / "policies" / "boundary-policy.json").read_text(encoding="utf-8"))
+    policy_obj["requireHumanStopGateForPaths"] = [
+        "app/core/",
+        "specs/app-spec.md",
+        "specs/adr/",
+        "specs/laws/",
+        "holdout/",
+        "factory/",
+        "mcp-server/",
+        ".github/",
+    ]
+    (dest / "factory" / "policies" / "boundary-policy.json").write_text(
+        _json.dumps(policy_obj, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    pr_tmpl = (ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+    (dest / ".github" / "PULL_REQUEST_TEMPLATE.md").write_text(
+        pr_tmpl.replace("specs/quota-pulse-spec.md", "specs/app-spec.md"),
+        encoding="utf-8",
+    )
 
     # 3. Generate parameterized CODEOWNERS and factory.yaml for the new project
     (dest / ".github" / "CODEOWNERS").write_text(

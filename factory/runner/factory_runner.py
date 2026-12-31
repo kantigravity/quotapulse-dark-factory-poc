@@ -106,7 +106,7 @@ def stage_boundary(
     if changed_paths:
         main_forbidden = policy.get("mainForbiddenPrefixes", ["explore/"])
         for raw in changed_paths:
-            p = raw.lstrip("./")
+            p = raw[2:] if raw.startswith("./") else raw.lstrip("/")
             if any(p.startswith(pref) for pref in main_forbidden):
                 violations.append(
                     f"EXPLORE_ARTIFACT_ON_MAIN: '{p}' belongs to disposable Exploration Studio and cannot merge to main "

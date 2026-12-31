@@ -313,8 +313,13 @@ def extract_service_api_surface(repo_root: Path = ROOT) -> Dict[str, Any]:
     return {
         "service_class": class_name,
         "methods": methods,
+        "is_quotapulse": class_name == "QuotaPulseService",
         "has_rollover_api": "grant_rollover_credits" in methods and "expire_rollover_buckets" in methods,
         "has_team_api": "allocate_team_budget" in methods and "reserve_team_credits" in methods,
+        "has_starter_wallet_api": (
+            class_name != "QuotaPulseService"
+            and {"create_account", "get_account", "deposit", "spend"}.issubset(methods)
+        ),
     }
 
 
@@ -499,6 +504,49 @@ def _synthesize_holdout_scenario(
         repo.close()'''
         return fn_name, body
 
+    if api_surface.get("has_starter_wallet_api"):
+        if any(k in low for k in ("idempoten", "二重", "duplicate", "no-op", "再送")):
+            body = f'''def {fn_name}() -> Tuple[bool, str]:
+    """{raw_name}: {desc}"""
+    svc, dtu = _make_stack()
+    svc.create_account("l2_idem_{idx}", initial=100)
+    st1, a1 = svc.deposit("l2_idem_{idx}", 40, "idem-dep-{idx}")
+    st2, a2 = svc.deposit("l2_idem_{idx}", 40, "idem-dep-{idx}")
+    if not a1 or a2 or st1.balance != 140 or st2.balance != 140:
+        return False, f"idempotency violation: a1={{a1}}, a2={{a2}}, bal={{st2.balance}}"
+    if st2.balance != st2.total_deposited - st2.total_spent or st2.balance < 0:
+        return False, f"conservation/non-negativity breach: {{st2}}"
+    return True, "{raw_name} passed (L2 synthesized StarterService idempotency & LAW-1 verified)"'''
+            return fn_name, body
+
+        if any(k in low for k in ("insufficient", "over", "残高不足", "拒否", "negative", "guard")):
+            body = f'''def {fn_name}() -> Tuple[bool, str]:
+    """{raw_name}: {desc}"""
+    svc, dtu = _make_stack()
+    svc.create_account("l2_over_{idx}", initial=100)
+    try:
+        svc.spend("l2_over_{idx}", 101, "over-spd-{idx}")
+        return False, "LAW-2 breach: spend exceeded balance"
+    except InsufficientBalanceError:
+        pass
+    st = svc.get_account("l2_over_{idx}")
+    if st.balance != 100 or st.balance != st.total_deposited - st.total_spent:
+        return False, f"state mutated on rejected spend: {{st}}"
+    return True, "{raw_name} passed (L2 synthesized StarterService overdraft guard & LAW-2 verified)"'''
+            return fn_name, body
+
+        body = f'''def {fn_name}() -> Tuple[bool, str]:
+    """{raw_name}: {desc}"""
+    svc, dtu = _make_stack()
+    svc.create_account("l2_life_{idx}", initial=80)
+    svc.deposit("l2_life_{idx}", 20, "dep-{idx}")
+    svc.spend("l2_life_{idx}", 100, "spd-{idx}")
+    st = svc.get_account("l2_life_{idx}")
+    if st.balance != 0 or st.balance != st.total_deposited - st.total_spent or dtu.events != ["l2_life_{idx}"]:
+        return False, f"lifecycle/DTU mismatch: st={{st}}, events={{dtu.events}}"
+    return True, "{raw_name} passed (L2 synthesized StarterService lifecycle & DTU check verified)"'''
+        return fn_name, body
+
     # Fallback executable scenario for repositories without rollover API yet
     body = f'''def {fn_name}() -> Tuple[bool, str]:
     """{raw_name}: {desc}"""
@@ -587,6 +635,32 @@ if __name__ == "__main__":
         holdout_defs = "\n\n\n".join(code for _, code in holdout_fns)
         scenario_list = "\n".join(f'    ("{name}", {name}),' for name, _ in holdout_fns)
 
+        if api_surface.get("has_starter_wallet_api"):
+            svc_cls = api_surface.get("service_class", "StarterService")
+            stack_preamble = f'''from app.core.domain import InsufficientBalanceError, InvalidAmountError  # noqa: E402
+from app.shell.service import {svc_cls}  # noqa: E402
+from dtu.twins import NotifierDigitalTwin  # noqa: E402
+
+
+def _make_stack() -> Tuple[{svc_cls}, NotifierDigitalTwin]:
+    dtu = NotifierDigitalTwin()
+    svc = {svc_cls}(notifier=dtu)
+    return svc, dtu'''
+        else:
+            stack_preamble = '''from app.core import ledger  # noqa: E402
+from app.core.types import PlanTier  # noqa: E402
+from app.shell.repository import TenantRepository  # noqa: E402
+from app.shell.service import QuotaPulseService  # noqa: E402
+from dtu.twins import SlackDigitalTwin, StripeDigitalTwin  # noqa: E402
+
+
+def _make_stack() -> Tuple[QuotaPulseService, StripeDigitalTwin, SlackDigitalTwin, TenantRepository]:
+    repo = TenantRepository(":memory:")
+    stripe = StripeDigitalTwin()
+    slack = SlackDigitalTwin()
+    svc = QuotaPulseService(repo=repo, stripe_client=stripe, slack_client=slack)
+    return svc, stripe, slack, repo'''
+
         holdout_code = f'''"""LAYER-2 SYNTHESIZED EXECUTABLE HOLDOUT SCENARIOS for `{exp_id}` ({title}).
 
 SECURITY BOUNDARY (OPERATOR-ONLY L3): Never expose to autonomous coding workers.
@@ -605,19 +679,7 @@ if not (ROOT / "app").is_dir():
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core import ledger  # noqa: E402
-from app.core.types import PlanTier  # noqa: E402
-from app.shell.repository import TenantRepository  # noqa: E402
-from app.shell.service import QuotaPulseService  # noqa: E402
-from dtu.twins import SlackDigitalTwin, StripeDigitalTwin  # noqa: E402
-
-
-def _make_stack() -> Tuple[QuotaPulseService, StripeDigitalTwin, SlackDigitalTwin, TenantRepository]:
-    repo = TenantRepository(":memory:")
-    stripe = StripeDigitalTwin()
-    slack = SlackDigitalTwin()
-    svc = QuotaPulseService(repo=repo, stripe_client=stripe, slack_client=slack)
-    return svc, stripe, slack, repo
+{stack_preamble}
 
 
 {holdout_defs}

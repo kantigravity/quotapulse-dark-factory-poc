@@ -291,6 +291,7 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_semantic_review_boundary.py",
                 "experiments/test_explore_and_graduation.py",
                 "experiments/test_risk_gate_and_automerge.py",
+                "experiments/test_cross_project_expansion.py",
             ]
             pytest_cmd = [factory_runner.PYTHON, "-m", "pytest", *suites, "-v"]
         else:
@@ -302,8 +303,9 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_sandbox_and_day2.py",
                 "experiments/test_explore_and_graduation.py",
                 "experiments/test_risk_gate_and_automerge.py",
+                "experiments/test_cross_project_expansion.py",
                 "-k",
-                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief",
+                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief or cp1 or cp2 or cp3",
                 "-v",
             ]
         p_res = subprocess.run(pytest_cmd, cwd=str(ROOT))
