@@ -161,13 +161,13 @@ exploration:
   mainForbiddenPrefixes:
     - "explore/"
 
-# Customize these 3 L2 Decision Brief questions for {app_name}'s domain rules
+# Customize these 3 strictly human-only L2 Decision Brief questions for {app_name}
 reviewQuestions:
-  domainTitle: "人間のみが判断できる3つの問い（{app_name} の業務仕様意図を確認）"
+  domainTitle: "人間のみが判断できる3つの問い（{app_name} の業務意図・顧客契約を確認）"
   domainItems:
-    - "**仕様の曖昧性**: 境界値・状態遷移・例外ポリシーに未決事項や意図しない解釈はないか？"
-    - "**クロスAPI整合性**: 新規/変更ロジックが既存 API と併用されたときに業務的な違和感や状態リークを生まないか？"
-    - "**不変条件との整合性**: `LAW-*` の前提緩和やテナント分離・権限範囲の意図しない拡大は含まれていないか？"
+    - "**顧客契約・業務ルールとの合致**: 境界値・状態遷移・例外ポリシーの決定値は、実際の利用規約や業務期待と一致しているか？"
+    - "**既存機能との業務フロー違和感**: 新規/変更ロジックを既存 API と併用したとき、仕様書に書き忘れた顧客体験上の違和感がないか？"
+    - "**外部契約と後方互換性**: 公開 API 仕様・エラー挙動・権限モデルに意図しない破壊的変化や権限拡大が含まれていないか？"
 """,
         encoding="utf-8",
     )
