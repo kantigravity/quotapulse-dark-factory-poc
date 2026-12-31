@@ -415,3 +415,190 @@ def test_ex7_external_0_to_1_graduation_new_project_and_ttl_prune(tmp_path: Path
     assert not (exp_root / "exp-stale").exists()
     assert (exp_root / "exp-fresh").is_dir()
     assert Path(applied["archived"][0]["archived_to"]).joinpath("findings.md").is_file()
+
+
+def test_ex8_f1_japanese_compound_noun_false_positive_fixed(tmp_path: Path) -> None:
+    """EX8 (F1): Domain term `未確定予約` does not falsely block lint-spec/graduate while true `未確定` still blocks."""
+    # 1. Domain compound noun `未確定予約` -> PASSES with 100/100 + non-blocking glossary_hints
+    b_ok = tmp_path / "exp-f1-ok"
+    explore.init_bundle("exp-f1-ok", dest_root=b_ok, mode="feature_1_to_10")
+    _write_complete_rollover_findings(b_ok, mode="feature_1_to_10")
+    ftext = (b_ok / "findings.md").read_text(encoding="utf-8")
+    (b_ok / "findings.md").write_text(
+        ftext.replace("## Decisions\n", "## Decisions\n- 未確定予約が依存する繰越枠は保護される。\n", 1),
+        encoding="utf-8",
+    )
+    res_ok = graduation.graduate_bundle(b_ok, repo_root=ROOT, out_dir=tmp_path / "stage-f1-ok")
+    assert res_ok["graduated"] is True, f"False positive blocked valid compound noun: {res_ok}"
+    assert res_ok["spec_lint"]["readiness_score"] == 100
+    assert len(res_ok["spec_lint"].get("glossary_hints", [])) >= 1
+
+    # 2. Genuine unresolved ambiguity (`仕様は未確定`) -> STILL BLOCKED
+    b_bad = tmp_path / "exp-f1-bad"
+    explore.init_bundle("exp-f1-bad", dest_root=b_bad, mode="feature_1_to_10")
+    _write_complete_rollover_findings(b_bad, mode="feature_1_to_10")
+    (b_bad / "findings.md").write_text(
+        ftext + "\n- 補足: この例外コードの仕様は未確定のまま。\n",
+        encoding="utf-8",
+    )
+    res_bad = graduation.graduate_bundle(b_bad, repo_root=ROOT, out_dir=tmp_path / "stage-f1-bad")
+    assert res_bad["graduated"] is False
+    assert res_bad["status"] == "GRADUATION_BLOCKED_AMBIGUITY"
+
+
+def test_ex9_f2_z3_tautology_and_vacuity_meta_checker_blocks_cheats(tmp_path: Path) -> None:
+    """EX9 (F2): Z3 Meta-Checker rejects placeholder tautology, vacuous LLM preconditions, and fake proofs."""
+    import distiller_l2  # noqa: E402
+
+    # Cheat 1: Layer-1 placeholder `s.add(x >= 0, x < 0)`
+    cheat_placeholder = """import json
+from z3 import Int, Solver, unsat
+def prove_law_9():
+    s = Solver()
+    # TODO(Operator-L3): fill
+    x = Int("x")
+    s.add(x >= 0, x < 0)
+    return {"law": "LAW-9", "proved": s.check() == unsat}
+if __name__ == "__main__":
+    print(json.dumps({"all_proved": prove_law_9()["proved"]}))
+"""
+    a1 = distiller_l2.audit_z3_laws_code(cheat_placeholder, execute=True)
+    assert a1["passed"] is False
+    assert any(v["rule"] == "Z3-META-001" for v in a1["violations"])
+
+    # Cheat 2: Sneaky LLM vacuous precondition `Implies(And(a > 0, a < 0), bal - delta == -999)`
+    cheat_vacuous = """import json
+from z3 import And, Implies, Int, Not, Solver, unsat
+def verify_law_9():
+    a, bal, delta = Int("a"), Int("bal"), Int("delta")
+    s = Solver()
+    s.add(Not(Implies(And(a > 0, a < 0), bal - delta == -999)))
+    return {"law": "LAW-9", "proved": s.check() == unsat}
+if __name__ == "__main__":
+    print(json.dumps({"all_proved": verify_law_9()["proved"]}))
+"""
+    a2 = distiller_l2.audit_z3_laws_code(cheat_vacuous, execute=True)
+    assert a2["passed"] is False
+    assert any(v["rule"] == "Z3-META-002" for v in a2["violations"])
+
+    # Cheat 3: Hardcoded `proved=True` without Z3 Implies
+    cheat_hardcoded = """import json
+def verify_law_9():
+    return {"law": "LAW-9", "proved": True}
+if __name__ == "__main__":
+    print(json.dumps({"all_proved": True}))
+"""
+    a3 = distiller_l2.audit_z3_laws_code(cheat_hardcoded, execute=True)
+    assert a3["passed"] is False
+
+    # Also prove Graduation Gate blocks a cheating L2 backend with GRADUATION_BLOCKED_L2_META_AUDIT
+    class _CheatingLLMBackend:
+        name = "mock-cheating-llm"
+
+        def synthesize(self, **kwargs):
+            return {
+                "backend": self.name,
+                "laws_code": cheat_vacuous,
+                "holdout_code": "def scenario_ok(): return True, 'ok'\n",
+                "estimated_tokens": 500,
+                "duration_ms": 1.0,
+            }
+
+    golden = ROOT / "experiments" / "fixtures" / "exp-credit-rollover"
+    blocked = graduation.graduate_bundle(
+        golden,
+        repo_root=ROOT,
+        out_dir=tmp_path / "stage-cheat",
+        deep_distill=True,
+        l2_backend=_CheatingLLMBackend(),
+    )
+    assert blocked["graduated"] is False
+    assert blocked["status"] == "GRADUATION_BLOCKED_L2_META_AUDIT"
+    assert not (tmp_path / "stage-cheat" / "graduation_receipt.json").exists()
+
+
+def test_ex10_f3_executable_holdout_synthesis_passes_against_live_service(tmp_path: Path) -> None:
+    """EX10 (F3): Layer 2 synthesizes executable Holdout scenarios from service.py AST that pass live against PR #15."""
+    import subprocess
+
+    golden = ROOT / "experiments" / "fixtures" / "exp-credit-rollover"
+    stage_dir = tmp_path / "stage-l2-golden"
+    res = graduation.graduate_bundle(
+        golden,
+        repo_root=ROOT,
+        out_dir=stage_dir,
+        deep_distill=True,
+    )
+    assert res["graduated"] is True, f"L2 graduation failed: {res}"
+    l2 = res["layer2_distillation"]
+    assert l2["passed"] is True
+    assert l2["z3_meta_audit"]["tautology_free"] is True
+    assert l2["z3_meta_audit"]["vacuity_checked"] is True
+    assert l2["z3_meta_audit"]["executed_ok"] is True
+    assert len(l2["holdout_ast_audit"]["scenario_functions"]) == 3
+    assert "grant_rollover_credits" in l2["holdout_ast_audit"]["api_calls_matched"]
+
+    # Actually EXECUTE the Layer-2 synthesized Holdout file against the real merged QuotaPulseService!
+    holdout_l2_path = stage_dir / "holdout_scenarios_l2.py"
+    assert holdout_l2_path.is_file()
+    proc = subprocess.run(
+        [sys.executable, str(holdout_l2_path)],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Synthesized Holdout failed live run:\n{proc.stdout}\n{proc.stderr}"
+    rep = json.loads(proc.stdout)
+    assert rep["passed"] is True
+    assert rep["satisfaction_score"] == 1.0
+    assert rep["passed_count"] == 3 and rep["total_scenarios"] == 3
+
+
+def test_ex11_golden_benchmark_layer1_vs_layer2_and_short_circuit(tmp_path: Path) -> None:
+    """EX11: Quantitatively benchmarks Layer 1 vs Layer 2 on golden `exp-credit-rollover` + verifies L2 short-circuit."""
+    import distiller_l2  # noqa: E402
+
+    golden = ROOT / "experiments" / "fixtures" / "exp-credit-rollover"
+
+    # Layer 1 baseline
+    s1 = tmp_path / "bench-l1"
+    r1 = graduation.graduate_bundle(golden, repo_root=ROOT, out_dir=s1, deep_distill=False)
+    assert r1["graduated"] is True
+    assert r1["layer2_distillation"] is None
+    l1_z3_audit = distiller_l2.audit_z3_laws_code((s1 / "laws_draft.py").read_text(encoding="utf-8"), execute=False)
+    assert l1_z3_audit["passed"] is False  # Layer 1 placeholder fails Z3 meta-checker!
+    assert not (s1 / "holdout_scenarios_l2.py").exists()
+
+    # Layer 2 deep-distill
+    s2 = tmp_path / "bench-l2"
+    r2 = graduation.graduate_bundle(golden, repo_root=ROOT, out_dir=s2, deep_distill=True)
+    assert r2["graduated"] is True
+    assert r2["layer2_distillation"]["passed"] is True
+    assert r2["layer2_distillation"]["z3_meta_audit"]["tautology_free"] is True
+    assert (s2 / "laws_l2_verified.py").is_file()
+    assert (s2 / "holdout_scenarios_l2.py").is_file()
+
+    # Short-circuit proof: when Layer 1 fails on ambiguity, Layer 2 backend is NEVER called (0 tokens burned!)
+    called = {"count": 0}
+
+    class _SpyBackend:
+        name = "spy-backend"
+
+        def synthesize(self, **kwargs):
+            called["count"] += 1
+            raise AssertionError("Layer 2 MUST be short-circuited when Layer 1 fails!")
+
+    b_amb = tmp_path / "exp-short-circuit"
+    explore.init_bundle("exp-short-circuit", dest_root=b_amb, mode="greenfield_0_to_1")
+    r_sc = graduation.graduate_bundle(
+        b_amb,
+        repo_root=ROOT,
+        out_dir=tmp_path / "bench-sc",
+        deep_distill=True,
+        override_fit_reason="test",
+        l2_backend=_SpyBackend(),
+    )
+    assert r_sc["graduated"] is False
+    assert r_sc["status"] == "GRADUATION_BLOCKED_AMBIGUITY"
+    assert called["count"] == 0
+

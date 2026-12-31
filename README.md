@@ -67,10 +67,10 @@ git init -b main
 | 対象 | コマンド | 用途 |
 | :--- | :--- | :--- |
 | **環境構築・再現** | `./factory-ctl init` | `.venv`・依存パッケージ・pre-commitフック一括導入＋Doctor実行 |
-| **環境構築・再現** | `./factory-ctl verify-all [--full]` | Doctor + Spec Pre-Flight + Blueprint/ハイブリッドレビュー + 物理隔離スモーク + 実証実験（`--full`で全35実験）を一括実行 |
+| **環境構築・再現** | `./factory-ctl verify-all [--full]` | Doctor + Spec Pre-Flight + Blueprint/ハイブリッドレビュー + 物理隔離スモーク + 実証実験（`--full`で全39実験）を一括実行 |
 | **環境構築・再現** | `./factory-ctl new-project <dir> --name <App> [--from-explore <path>]` | 独立したファクトリー＋独自検証プロジェクトを新規生成（0→1 探索バンドルからの蒸留投入に対応） |
 | **探索・蒸留** | `./factory-ctl explore init\|status\|check\|prune\|prompt` | Layer 0 ゼロ・ハーネスタックス探索レーン（Exploration Bundle 生成・越境検査・TTL管理・`/in-your-own-words`/`/reframe` 雛形） |
-| **探索・蒸留** | `./factory-ctl graduate --from <id-or-path>` | Factory Fit 経済判定（`KILL`/`THIN_SHIP`/`GRADUATE`）→ 4層仕様蒸留 → `lint-spec 100/100` → SHA-256 Graduation Receipt 発行 |
+| **探索・蒸留** | `./factory-ctl graduate --from <id-or-path> [--deep-distill]` | Factory Fit 経済判定 → 4層仕様蒸留 → `lint-spec 100/100` → Receipt 発行（`--deep-distill` で Layer 2 Z3帰納式合成＋恒真証明メタ検証＋実行可能Holdout生成） |
 | **設置運営者** | `./factory-ctl doctor` | 8項目健全性診断（MCP Holdout遮断・封印・Arch余力85%警告・Harness Tax・探索TTL衛生） |
 | **設置運営者** | `./factory-ctl seal` | L3保護ファイル更新後の SHA-256 マニフェスト差分再封印 |
 | **設置運営者** | `./factory-ctl setup-github --owner U --repo R` | `CODEOWNERS`・5ラベル・`main`ブランチ保護の自動構築 |
@@ -90,7 +90,8 @@ git init -b main
 
 ## 実証レポート・詳細ドキュメント
 - **最終総括レポート（全実証統合・良し悪し評価・導入判断基準）**: `docs/final-dark-factory-report.md`
-- **探索レーン＆仕様蒸留ゲート実証レポート（`EX1`–`EX7`・Trial A/B）**: `docs/exploration-lane-validation-report.md`
+- **探索レーン＆Layer 2 仕様蒸留ゲート実証レポート（`EX1`–`EX11`・Trial A/B）**: `docs/exploration-lane-validation-report.md`
+- **実戦フルサイクル＆摩擦ログレポート（Credit Rollover: Explore → PR #14 → PR #15）**: `docs/credit-rollover-fullcycle-report.md`
 - 第三者向け再現・検証手順書: `docs/reproducibility-guide.md`
 - 6層アーキテクチャ＆7種実験検証レポート: `docs/validation-report.md`
 - 4言語比較レポート（Python+Z3 / TypeScript / Rust / Bend 2.0.41）: `docs/polyglot-comparison-report.md`

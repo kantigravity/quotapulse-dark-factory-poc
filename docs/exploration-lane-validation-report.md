@@ -61,6 +61,17 @@
    - 探索開始〜スモーク稼働まで **0.43 秒**、仕様蒸留＆100点検査まで **0.12 秒**。探索中のストレスをほぼゼロにしつつ、`main` 汚染・Holdout リーク・スパイクコードの量産混入をすべて **0 件** に抑え込めた。
 2. **「机上で NLSpec を書く苦痛」が「触って決めたことを `findings.md` に箇条書きして蒸留する体験」へ転換された**
    - 特に Trial A で `app/core/ledger.py` が 396/400 行（99%）に達している事実に探索中から気づき、`Pure Core / Shell Sketch` に「`app/core/rollover.py` へ分離」と明記して蒸留できた点は、1→10 同一リポ探索ならではの大きな利点だった。
-3. **残る限界と次のステップ**
-   - 現行の `laws_draft.py` は Z3 スケルトン生成まで（実ドメイン遷移式の記述は Operator L3 PR で人間または補助LLMが詰める前提）。Layer 2（LLM 蒸留アシスタント）を接続すれば、Z3 制約式と Holdout シナリオ実装案まで自動補完できる。
-   - 今回 `explore.py` / `graduation.py` を追加したことで単体リポの見かけの Harness Tax は `4.33x → 5.44x` に増えたが、増分（プラットフォーム層）は `new-project` 経由で複数サービスに償却されるため、$S \ge 3\sim5$ 展開時の実効効率は変わらない。
+3. **残る限界と次のステップ（→ Layer 2 実装で解消）**
+   - 現行の Layer 1 `laws_draft.py` は Z3 スケルトン生成までだったが、実戦フルサイクル（[credit-rollover-fullcycle-report.md](credit-rollover-fullcycle-report.md)）で記録した摩擦 F1〜F3 を受けて **Layer 2 蒸留アシスタント（`factory/distiller_l2.py`、`--deep-distill`）** を実装・検証した。
+
+---
+
+## 5. Layer 2 LLM 蒸留アシスタント＆F1〜F3 改善の実証結果（`EX8`–`EX11`・全39実験）
+
+| 実験 ID | 解決する実地摩擦 | 検証内容と実測結果 |
+| :---: | :---: | :--- |
+| **`EX8`** | **F1（日本語複合名詞の誤検知）** | 「未確定予約」が `spec_linter` / `graduation` で誤ブロックされず `100/100` 通過＋非ブロッキング `glossary_hints` を出力。一方、真の未確定記述（「仕様は未確定」）は引き続き `GRADUATION_BLOCKED_AMBIGUITY` で厳格阻止（**PASS**） |
+| **`EX9`** | **F2（Z3 恒真証明・空虚前提トラップ）** | `audit_z3_laws_code()` が ①Layer 1 プレースホルダ（`x >= 0, x < 0`）②LLMの空虚前提チート（`Implies(And(a > 0, a < 0), ...)` → 実行時 `vacuity_probe` で `Z3-META-002` 検出）③ハードコード `proved=True` をすべて拒否し、チート LLM バックエンドを `GRADUATION_BLOCKED_L2_META_AUDIT` で遮断（**PASS**） |
+| **`EX10`** | **F3（非実行 Holdout シード）** | `app/shell/service.py` の AST シグネチャ抽出から生成された `holdout_scenarios_l2.py`（3シナリオ）が、マージ済み PR #15 の実 `QuotaPulseService` に対してそのまま実行でき **3/3 PASS (`satisfaction=1.0`)**（**PASS**） |
+| **`EX11`** | **ゴールデン比較＆短絡制御** | `experiments/fixtures/exp-credit-rollover` に対する定量比較: Layer 1（Z3 Meta-Audit=FAIL・Holdout非実行）vs Layer 2（`tautology_free=True`, `vacuity_checked=True`, 実行可能 Holdout 3/3、`0.2 ms`）。さらに Layer 1 失敗時は Layer 2 を短絡し **0 トークン消費** を証明（**PASS**） |
+

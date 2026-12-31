@@ -17,7 +17,17 @@ DEFAULT_SPEC = ROOT / "specs" / "quota-pulse-spec.md"
 AMBIGUITY_PATTERNS = [
     (re.compile(r"AMBIGUITY-\d+", re.IGNORECASE), "明示的な曖昧性マーカーが残存"),
     (re.compile(r"\b(TBD|TODO|FIXME)\b"), "未決定マーカー (TBD/TODO) が残存"),
-    (re.compile(r"(未確定|要確認|要業務承認|意図的に残された仕様の曖昧点)"), "業務意思決定が未完了"),
+    (
+        re.compile(r"(未確定(?!予約|残高|注文|決済|トランザクション|状態|請求)|要確認|要業務承認|意図的に残された仕様の曖昧点)"),
+        "業務意思決定が未完了",
+    ),
+]
+
+GLOSSARY_STYLE_HINTS = [
+    (
+        re.compile(r"未確定予約"),
+        "ユビキタス言語の統一推奨: 「未確定予約」は `open` 状態の予約（`ReservationStatus.OPEN`）表記への統一を推奨します。",
+    ),
 ]
 
 REQUIRED_SECTIONS = [
@@ -105,6 +115,12 @@ def lint_spec(spec_path: Path = DEFAULT_SPEC) -> Dict[str, Any]:
                 }
             )
 
+    glossary_hints: List[Dict[str, Any]] = []
+    for lineno, line in enumerate(lines, start=1):
+        for pat, hint in GLOSSARY_STYLE_HINTS:
+            if pat.search(line):
+                glossary_hints.append({"line": lineno, "message": hint})
+
     score = 100
     score -= min(60, len(blockers) * 20)
     score -= min(30, len(warnings) * 10)
@@ -116,6 +132,7 @@ def lint_spec(spec_path: Path = DEFAULT_SPEC) -> Dict[str, Any]:
         "readiness_score": score,
         "blockers": blockers,
         "warnings": warnings,
+        "glossary_hints": glossary_hints,
         "passed_checks": passed,
     }
 
