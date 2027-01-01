@@ -74,6 +74,7 @@ def generate_custom_project(
         "factory/reviewers.py",
         "factory/semantic_reviewer.py",
         "factory/sandbox.py",
+        "factory/worker_presets.py",
         "factory/day2.py",
         "factory/merge_queue.py",
         "factory/blueprints/default-feature.yaml",

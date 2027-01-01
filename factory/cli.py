@@ -27,7 +27,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "factory" / "runner"))
@@ -325,6 +325,7 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_ux_wave1_wave2.py",
                 "experiments/test_are_and_supply_chain.py",
                 "experiments/test_operator_promote.py",
+                "experiments/test_worker_presets_and_github_are.py",
             ]
             pytest_cmd = [factory_runner.PYTHON, "-m", "pytest", *suites, "-v"]
         else:
@@ -340,8 +341,9 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_ux_wave1_wave2.py",
                 "experiments/test_are_and_supply_chain.py",
                 "experiments/test_operator_promote.py",
+                "experiments/test_worker_presets_and_github_are.py",
                 "-k",
-                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief or operator_l3_app_mix or cp1 or cp2 or cp3 or ux1 or ux2 or ux3 or ux4 or ux5 or ux6 or are1 or are2 or are3 or are4 or are5 or are6 or are7 or are8 or op1 or op2 or op3 or op4 or op5 or op6",
+                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief or operator_l3_app_mix or cp1 or cp2 or cp3 or ux1 or ux2 or ux3 or ux4 or ux5 or ux6 or are1 or are2 or are3 or are4 or are5 or are6 or are7 or are8 or op1 or op2 or op3 or op4 or op5 or op6 or w1 or w2 or w3 or ga1 or ga2 or ga3 or ga4",
                 "-v",
             ]
         p_res = subprocess.run(pytest_cmd, cwd=str(ROOT))
@@ -629,14 +631,54 @@ def cmd_blueprint(args: argparse.Namespace) -> int:
 def cmd_sandbox_run(args: argparse.Namespace) -> int:
     import day2  # noqa: E402
     import sandbox  # noqa: E402
+    import worker_presets  # noqa: E402
+
+    if getattr(args, "list_workers", False):
+        presets = worker_presets.list_worker_presets(ROOT)
+        if args.json:
+            print(json.dumps({"workers": presets}, ensure_ascii=False, indent=2))
+        else:
+            print(worker_presets.render_presets_pretty(presets))
+        return 0
+
+    resolved = worker_presets.resolve_worker_command(
+        worker_cmd=args.worker_cmd,
+        worker_preset=getattr(args, "worker_preset", None),
+        task=getattr(args, "task", None),
+        repo_root=ROOT,
+        check_binary=not getattr(args, "dry_run_cmd", False),
+    )
+    if getattr(args, "dry_run_cmd", False):
+        if args.json:
+            print(json.dumps(resolved, ensure_ascii=False, indent=2))
+        else:
+            print(f"=== Worker Preset Dry-Run ({resolved.get('preset', '?')}) ===")
+            if resolved.get("error"):
+                print(f"  [ERR] {resolved['error']}")
+                return 1
+            print(f"  Command    : {resolved['command']}")
+            print(f"  Deny Rules : {len(resolved.get('deny_rules_applied') or [])} applied")
+            pf = resolved.get("preflight") or {}
+            print(f"  Preflight  : binary={pf.get('binary')} (found={pf.get('binary_found')})")
+            for w in pf.get("warnings") or []:
+                print(f"  [WARN] {w}")
+        return 0 if resolved["ok"] else 1
+
+    if not resolved["ok"]:
+        if args.json:
+            print(json.dumps(resolved, ensure_ascii=False, indent=2))
+        else:
+            print(f"[sandbox-run] {resolved['error']}", file=sys.stderr)
+        return 1
 
     res = sandbox.run_in_sandbox(
-        args.worker_cmd,
+        resolved["command"],
         mode=args.mode,
         timeout_seconds=args.timeout,
         apply_on_pass=args.apply,
         verify_outer=not args.skip_verify,
     )
+    res["worker_preset"] = resolved["preset"]
     if not args.no_telemetry:
         outer_bp = ((res.get("outer_verification") or {}).get("blueprint")) or {}
         spec_rev = outer_bp.get("specialist_review") or {}
@@ -644,6 +686,7 @@ def cmd_sandbox_run(args: argparse.Namespace) -> int:
         day2.record_run_telemetry(
             {
                 "run_type": "sandbox",
+                "worker_preset": resolved["preset"],
                 "decision": res["decision"],
                 "risk_tier": (outer_bp.get("risk_assessment") or {}).get("risk_tier", "UNKNOWN"),
                 "all_green": res["all_green"],
@@ -666,17 +709,47 @@ def cmd_sandbox_run(args: argparse.Namespace) -> int:
 
 def cmd_day2_heal(args: argparse.Namespace) -> int:
     import day2  # noqa: E402
+    import worker_presets  # noqa: E402
 
     raw = json.loads(Path(args.incident).read_text(encoding="utf-8"))
     incident = day2.IncidentSignal(**raw)
+    resolved = worker_presets.resolve_worker_command(
+        worker_cmd=args.worker_cmd,
+        worker_preset=getattr(args, "worker_preset", None),
+        task=getattr(args, "task", None),
+        repo_root=ROOT,
+        incident_id=incident.incident_id,
+        incident_summary=f"{incident.error_code}: {incident.summary}",
+        check_binary=not getattr(args, "dry_run_cmd", False),
+    )
+    if getattr(args, "dry_run_cmd", False):
+        if args.json:
+            print(json.dumps(resolved, ensure_ascii=False, indent=2))
+        else:
+            print(f"=== Day-2 Heal Worker Dry-Run ({incident.incident_id}, preset={resolved.get('preset', '?')}) ===")
+            if resolved.get("error"):
+                print(f"  [ERR] {resolved['error']}")
+                return 1
+            print(f"  Command    : {resolved['command']}")
+            print(f"  Deny Rules : {len(resolved.get('deny_rules_applied') or [])} applied")
+        return 0 if resolved["ok"] else 1
+
+    if not resolved["ok"]:
+        if args.json:
+            print(json.dumps(resolved, ensure_ascii=False, indent=2))
+        else:
+            print(f"[day2-heal] {resolved['error']}", file=sys.stderr)
+        return 1
+
     res = day2.run_day2_loop(
         incident,
-        args.worker_cmd,
+        resolved["command"],
         mode=args.mode,
         timeout_seconds=args.timeout,
         apply_on_pass=args.apply,
         ledger_path=None if args.no_telemetry else day2.DEFAULT_LEDGER_PATH,
     )
+    res["worker_preset"] = resolved["preset"]
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -688,11 +761,27 @@ def cmd_telemetry(args: argparse.Namespace) -> int:
     import day2  # noqa: E402
 
     ledger = Path(args.ledger) if args.ledger else day2.DEFAULT_LEDGER_PATH
-    summary = day2.summarize_telemetry(ledger)
-    if args.json:
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
+    sync_info: Optional[Dict[str, Any]] = None
+    if getattr(args, "sync_github", False):
+        sync_info = day2.sync_github_are_ledger(
+            repo=getattr(args, "repo", None),
+            limit=getattr(args, "limit", 100),
+            ledger_path=ledger,
+            repo_root=ROOT,
+        )
+        summary = sync_info["summary"]
     else:
-        print(day2.render_telemetry_pretty(summary))
+        summary = day2.summarize_telemetry(ledger)
+
+    payload = {**summary, "github_sync": {k: v for k, v in sync_info.items() if k != "summary"}} if sync_info else summary
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(day2.render_telemetry_pretty(summary, sync_info=sync_info))
+
+    are_action = (summary.get("are_governance") or {}).get("action")
+    if getattr(args, "fail_on_demote", False) and are_action == "DEMOTE_AUTOMATION_IMMEDIATELY":
+        return 2
     return 0
 
 
@@ -979,7 +1068,11 @@ Full Guide: docs/user-guide.md"""
     p_rev.set_defaults(func=cmd_review)
 
     p_sb = sub.add_parser("sandbox-run", help="[Builder] Run an untrusted worker in a Holdout-stripped Docker/workspace sandbox & verify patch externally")
-    p_sb.add_argument("--cmd", dest="worker_cmd", required=True, help="Shell command for the worker to execute inside the sandbox")
+    p_sb.add_argument("--cmd", dest="worker_cmd", default=None, help="Raw shell command for the worker to execute inside the sandbox")
+    p_sb.add_argument("--worker", dest="worker_preset", default=None, help="Standardized worker preset (claude, codex, gemini, aider, or factory.yaml workers.*)")
+    p_sb.add_argument("--task", default=None, help="Natural-language task instruction passed to `--worker <preset>` (auto-injects AGENTS.md & NLSpec)")
+    p_sb.add_argument("--dry-run-cmd", action="store_true", help="Print resolved command, deny rules, and preflight status without running sandbox")
+    p_sb.add_argument("--list-workers", action="store_true", help="List available worker presets and binary/env readiness")
     p_sb.add_argument("--mode", choices=["auto", "docker", "workspace"], default="auto")
     p_sb.add_argument("--timeout", type=int, default=60)
     p_sb.add_argument("--apply", action="store_true", help="Apply verified patch to host repository ONLY if all outer gates pass")
@@ -990,7 +1083,10 @@ Full Guide: docs/user-guide.md"""
 
     p_d2 = sub.add_parser("day2-heal", help="[Operator/Day-2] Run closed-loop incident reproduction -> L3 Holdout proposal -> isolated sandbox heal")
     p_d2.add_argument("--incident", required=True, help="Path to IncidentSignal JSON file (see factory/templates/incident.example.json)")
-    p_d2.add_argument("--cmd", dest="worker_cmd", required=True, help="Healing worker command executed inside physical sandbox")
+    p_d2.add_argument("--cmd", dest="worker_cmd", default=None, help="Raw healing worker command executed inside physical sandbox")
+    p_d2.add_argument("--worker", dest="worker_preset", default=None, help="Standardized worker preset (claude, codex, gemini, aider, or custom); auto-builds prompt from incident.json")
+    p_d2.add_argument("--task", default=None, help="Optional extra task instruction appended to incident healing prompt")
+    p_d2.add_argument("--dry-run-cmd", action="store_true", help="Print resolved healing worker command without executing")
     p_d2.add_argument("--mode", choices=["auto", "docker", "workspace"], default="auto")
     p_d2.add_argument("--timeout", type=int, default=60)
     p_d2.add_argument("--apply", action="store_true")
@@ -1007,8 +1103,12 @@ Full Guide: docs/user-guide.md"""
     p_q.add_argument("--json", action="store_true")
     p_q.set_defaults(func=cmd_queue)
 
-    p_tel = sub.add_parser("telemetry", help="[Operator] Show aggregated KPIs from Factory Run Ledger (.factory-runs/history.jsonl)")
+    p_tel = sub.add_parser("telemetry", help="[Operator] Show aggregated KPIs from Factory Run Ledger (.factory-runs/history.jsonl) + optional GitHub ARE sync")
     p_tel.add_argument("--ledger", default=None)
+    p_tel.add_argument("--sync-github", action="store_true", help="Fetch merged GitHub PRs & Revert PRs via `gh` and sync into ARE Run Ledger")
+    p_tel.add_argument("--repo", default=None, help="Optional GitHub `owner/repo` (defaults to origin remote)")
+    p_tel.add_argument("--limit", type=int, default=100, help="Max merged PRs to inspect when syncing from GitHub")
+    p_tel.add_argument("--fail-on-demote", action="store_true", help="Exit with code 2 if ARE governance recommends DEMOTE_AUTOMATION_IMMEDIATELY (for CI)")
     p_tel.add_argument("--json", action="store_true")
     p_tel.set_defaults(func=cmd_telemetry)
 

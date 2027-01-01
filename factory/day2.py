@@ -330,20 +330,269 @@ def evaluate_are_governance(
     }
 
 
-def render_telemetry_pretty(summary: Dict[str, Any]) -> str:
+def _detect_github_repo(repo_root: Path = ROOT) -> Optional[str]:
+    proc = subprocess.run(
+        ["git", "remote", "get-url", "origin"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    url = proc.stdout.strip()
+    import re
+
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$", url)
+    return m.group(1) if m else None
+
+
+def _extract_label_names(raw_labels: Any) -> List[str]:
+    out: List[str] = []
+    for item in raw_labels or []:
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, dict) and item.get("name"):
+            out.append(str(item["name"]))
+    return out
+
+
+def _risk_tier_from_labels(labels: List[str]) -> str:
+    lows = [lbl.lower() for lbl in labels]
+    if any("l3" in l or "operator:harness-change" in l for l in lows):
+        return "L3"
+    if any("l2" in l for l in lows):
+        return "L2"
+    if any("l1" in l for l in lows):
+        return "L1"
+    if any("l0" in l for l in lows):
+        return "L0"
+    return "UNKNOWN"
+
+
+def _detect_revert_and_target(pr: Dict[str, Any], commit_to_pr: Dict[str, int]) -> tuple[bool, Optional[int]]:
+    import re
+
+    title = str(pr.get("title") or "").strip()
+    body = str(pr.get("body") or "")
+    labels = [l.lower() for l in _extract_label_names(pr.get("labels"))]
+
+    is_revert = (
+        bool(re.match(r"^(?:revert\b|\[revert\])", title, re.IGNORECASE))
+        or any(l in ("revert", "rollback") for l in labels)
+    )
+    if not is_revert:
+        return False, None
+
+    # 1) Explicit "Reverts owner/repo#18" or "Reverts #18" in PR body
+    m_body = re.search(r"\breverts?\s+(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#(\d+)", body, re.IGNORECASE)
+    if m_body:
+        return True, int(m_body.group(1))
+
+    # 2) GitHub default squash-revert title: `Revert "... (#18)"`
+    m_title = re.search(r"\(#(\d+)\)", title)
+    if m_title:
+        return True, int(m_title.group(1))
+
+    # 3) "This reverts commit <sha>" matched against earlier merged PR commit (any 7-40 char prefix)
+    m_sha = re.search(r"reverts\s+commit\s+([0-9a-f]{7,40})", body, re.IGNORECASE)
+    if m_sha:
+        sha = m_sha.group(1).lower()
+        if sha in commit_to_pr:
+            return True, commit_to_pr[sha]
+        prefix_hits = {num for oid, num in commit_to_pr.items() if oid.startswith(sha)}
+        if len(prefix_hits) == 1:
+            return True, next(iter(prefix_hits))
+
+    return True, None
+
+
+def _is_incident_pr(pr: Dict[str, Any]) -> bool:
+    import re
+
+    title = str(pr.get("title") or "").strip()
+    labels = [l.lower() for l in _extract_label_names(pr.get("labels"))]
+    if any(l in ("incident", "hotfix", "sev1", "sev2", "post-merge-incident") for l in labels):
+        return True
+    return bool(re.match(r"^(?:hotfix|incident)\s*[:(]|^\[(?:hotfix|incident)\]", title, re.IGNORECASE))
+
+
+def parse_github_pr_are_events(
+    prs: List[Dict[str, Any]],
+    *,
+    repo: str = "github",
+) -> List[Dict[str, Any]]:
+    """Convert GitHub merged PR records into normalized ARE telemetry ledger entries.
+
+    Revert PRs are attributed back to the original merged PR's `risk_tier` (so reverting an L0
+    auto-merged PR immediately increments `l0_post_merge_incidents` and triggers auto-demotion).
+    """
+    pr_by_num: Dict[int, Dict[str, Any]] = {}
+    commit_to_pr: Dict[str, int] = {}
+    for pr in prs:
+        num = pr.get("number")
+        if num is None:
+            continue
+        inum = int(num)
+        pr_by_num[inum] = pr
+        mc = pr.get("mergeCommit")
+        oid = str(mc.get("oid") if isinstance(mc, dict) else (mc or "")).strip().lower()
+        if oid:
+            commit_to_pr[oid] = inum
+
+    # Pass 1: Identify revert PRs and attribute them to their original PR numbers
+    reverted_targets: Dict[int, int] = {}  # original_pr -> reverting_pr
+    attributed_revert_prs: set[int] = set()
+    unmatched_revert_prs: set[int] = set()
+    for inum, pr in pr_by_num.items():
+        is_rev, target_num = _detect_revert_and_target(pr, commit_to_pr)
+        if not is_rev:
+            continue
+        if target_num is not None and target_num in pr_by_num and target_num != inum:
+            reverted_targets[target_num] = inum
+            attributed_revert_prs.add(inum)
+        else:
+            unmatched_revert_prs.add(inum)
+
+    # Pass 2: Emit normalized ledger entries
+    events: List[Dict[str, Any]] = []
+    for inum in sorted(pr_by_num):
+        if inum in attributed_revert_prs:
+            continue
+        pr = pr_by_num[inum]
+        labels = _extract_label_names(pr.get("labels"))
+        tier = _risk_tier_from_labels(labels)
+        merged_at = str(pr.get("mergedAt") or "")
+        ts = merged_at[:19] + "+00:00" if len(merged_at) >= 19 and merged_at.endswith("Z") else (merged_at or datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        reverted = (inum in reverted_targets) or (inum in unmatched_revert_prs)
+        post_inc = _is_incident_pr(pr)
+        if tier in ("L0", "L1") and not reverted and not post_inc:
+            decision = "AUTO_MERGE_APPROVED_DARK"
+        elif tier == "L3":
+            decision = "OPERATOR_L3_MERGED"
+        else:
+            decision = "HUMAN_APPROVED_MERGED"
+
+        events.append(
+            {
+                "timestamp_utc": ts,
+                "run_type": "github_pr_merge",
+                "github_pr_key": f"{repo}#{inum}",
+                "pr_number": inum,
+                "pr_title": str(pr.get("title") or "")[:120],
+                "pr_url": str(pr.get("url") or ""),
+                "risk_tier": tier,
+                "decision": decision,
+                "all_green": not reverted and not post_inc,
+                "reverted": reverted,
+                "reverted_by_pr": reverted_targets.get(inum),
+                "post_merge_incident": post_inc,
+                "isolation_mode": "github-ci",
+            }
+        )
+    return events
+
+
+def sync_github_are_ledger(
+    *,
+    repo: Optional[str] = None,
+    limit: int = 100,
+    ledger_path: Path = DEFAULT_LEDGER_PATH,
+    repo_root: Path = ROOT,
+    prs_override: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Fetch merged PRs from GitHub via `gh`, deduplicate into Run Ledger, and evaluate ARE governance."""
+    resolved_repo = repo or _detect_github_repo(repo_root) or "local/repo"
+    if prs_override is not None:
+        prs = list(prs_override)
+    else:
+        cmd = [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            resolved_repo,
+            "--state",
+            "merged",
+            "--limit",
+            str(limit),
+            "--json",
+            "number,title,labels,mergedAt,body,url,mergeCommit",
+        ]
+        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"gh pr list failed (rc={proc.returncode}): {(proc.stderr or proc.stdout).strip()}")
+        prs = json.loads(proc.stdout or "[]")
+
+    new_events = parse_github_pr_are_events(prs, repo=resolved_repo)
+    existing = load_run_ledger(ledger_path)
+
+    existing_by_key: Dict[str, int] = {}
+    for idx, entry in enumerate(existing):
+        k = entry.get("github_pr_key")
+        if k:
+            existing_by_key[str(k)] = idx
+
+    added = 0
+    updated = 0
+    for ev in new_events:
+        k = str(ev["github_pr_key"])
+        if k in existing_by_key:
+            idx = existing_by_key[k]
+            if existing[idx] != ev:
+                existing[idx] = ev
+                updated += 1
+        else:
+            existing.append(ev)
+            existing_by_key[k] = len(existing) - 1
+            added += 1
+
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = ledger_path.with_suffix(".jsonl.tmp")
+    tmp_path.write_text(
+        "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in existing),
+        encoding="utf-8",
+    )
+    tmp_path.replace(ledger_path)
+
+    summary = summarize_telemetry(ledger_path)
+    revert_count = sum(1 for e in new_events if e.get("reverted"))
+    l0_reverts = sum(1 for e in new_events if e.get("reverted") and e.get("risk_tier") == "L0")
+    return {
+        "synced_repo": resolved_repo,
+        "fetched_prs": len(prs),
+        "normalized_events": len(new_events),
+        "added_entries": added,
+        "updated_entries": updated,
+        "revert_events_detected": revert_count,
+        "l0_reverts_detected": l0_reverts,
+        "summary": summary,
+    }
+
+
+def render_telemetry_pretty(summary: Dict[str, Any], sync_info: Optional[Dict[str, Any]] = None) -> str:
     are = summary.get("are_governance") or {}
     lines = [
         "=== Software Dark Factory Run Ledger Telemetry ===",
         f"Ledger          : {summary['ledger_path']}",
-        f"Total Runs      : {summary['total_runs']} (All-Green: {summary['all_green_rate_pct']}%, Dark Auto-Merge: {summary['dark_auto_merge_rate_pct']}%)",
-        f"Run Types       : {summary['by_run_type']}",
-        f"Decisions       : {summary['by_decision']}",
-        f"Isolation Modes : {summary['by_isolation_mode']} | Avg ms: {summary['avg_duration_by_isolation_ms']}",
-        f"Budget Totals   : {summary['total_tokens']} est. tokens | ${summary['total_cost_usd']:.4f} | CB trips: {summary['circuit_breaker_trips']}",
-        f"Specialist BLOCK: {summary['specialist_blocks'] or 'none'}",
-        f"Day-2 Healing   : {summary['day2_healed']}/{summary['day2_runs']} healed | Avg MTTR: {summary['day2_avg_mttr_ms']} ms",
-        f"ARE Governance  : [{are.get('action', 'HOLD')}] {are.get('rationale', '')}",
     ]
+    if sync_info:
+        lines.append(
+            f"GitHub ARE Sync : {sync_info['synced_repo']} (fetched={sync_info['fetched_prs']} PRs, "
+            f"+{sync_info['added_entries']} added, ~{sync_info['updated_entries']} updated, "
+            f"reverts={sync_info['revert_events_detected']}, L0_reverts={sync_info['l0_reverts_detected']})"
+        )
+    lines.extend(
+        [
+            f"Total Runs      : {summary['total_runs']} (All-Green: {summary['all_green_rate_pct']}%, Dark Auto-Merge: {summary['dark_auto_merge_rate_pct']}%)",
+            f"Run Types       : {summary['by_run_type']}",
+            f"Decisions       : {summary['by_decision']}",
+            f"Isolation Modes : {summary['by_isolation_mode']} | Avg ms: {summary['avg_duration_by_isolation_ms']}",
+            f"Budget Totals   : {summary['total_tokens']} est. tokens | ${summary['total_cost_usd']:.4f} | CB trips: {summary['circuit_breaker_trips']}",
+            f"Specialist BLOCK: {summary['specialist_blocks'] or 'none'}",
+            f"Day-2 Healing   : {summary['day2_healed']}/{summary['day2_runs']} healed | Avg MTTR: {summary['day2_avg_mttr_ms']} ms",
+            f"ARE Governance  : [{are.get('action', 'HOLD')}] {are.get('rationale', '')}",
+        ]
+    )
     return "\n".join(lines)
 
 

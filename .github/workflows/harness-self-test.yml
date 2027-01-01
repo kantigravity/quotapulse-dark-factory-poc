@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   audit-harness-integrity:
@@ -72,5 +73,10 @@ jobs:
       - name: Run Cross-Project Standalone Expansion Tests (CP1-CP3)
         run: pytest experiments/test_cross_project_expansion.py -v
 
-      - name: Run Phase 2 UX, ARE / Supply-Chain & Operator Promote Tests (UX1-UX6, ARE1-ARE8, OP1-OP6)
-        run: pytest experiments/test_ux_wave1_wave2.py experiments/test_are_and_supply_chain.py experiments/test_operator_promote.py -v
+      - name: Run Phase 2 UX, ARE / Supply-Chain, Operator Promote & Worker/GitHub-ARE Tests
+        run: pytest experiments/test_ux_wave1_wave2.py experiments/test_are_and_supply_chain.py experiments/test_operator_promote.py experiments/test_worker_presets_and_github_are.py -v
+
+      - name: Evaluate Live GitHub ARE Error Budget & Auto-Demotion Guard
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./factory-ctl telemetry --sync-github --repo "${{ github.repository }}" --fail-on-demote
