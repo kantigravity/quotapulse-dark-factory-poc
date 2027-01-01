@@ -168,6 +168,20 @@ reviewQuestions:
     - "**顧客契約・業務ルールとの合致**: 境界値・状態遷移・例外ポリシーの決定値は、実際の利用規約や業務期待と一致しているか？"
     - "**既存機能との業務フロー違和感**: 新規/変更ロジックを既存 API と併用したとき、仕様書に書き忘れた顧客体験上の違和感がないか？"
     - "**外部契約と後方互換性**: 公開 API 仕様・エラー挙動・権限モデルに意図しない破壊的変化や権限拡大が含まれていないか？"
+
+environmentAssumptions:
+  - "単一プロセス内 RLock による直列化と整数残高モデルを前提とする（分散構成へ移行する場合は Z3/Holdout を再検証必須）"
+  - "外部通知は DTU モック（NotifierDigitalTwin）範囲内のみ検証済み"
+
+unverifiedScope:
+  - "セマンティック認可・Web境界脆弱性（IDOR / CSRF / SSRF）は自動検証の射程外"
+  - "実外部 SaaS API 通信・本番負荷・UI 操作性は本ハーネスでは未検証"
+
+are:
+  maxWeeklyRevertRatePct: 5.0
+  demoteOnL0Incident: true
+  consecutiveBreachWeeksToDemote: 2
+  cleanWeeksToPromote: 4
 """,
         encoding="utf-8",
     )

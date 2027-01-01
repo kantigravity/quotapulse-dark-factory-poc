@@ -135,3 +135,23 @@ reviewQuestions:
     - "**顧客契約・法務との合致**: 課金丸め規則・タイムゾーン境界・返金方針の決定値は、実際の利用規約・請求期待と一致しているか？"
     - "**既存機能との業務フロー違和感**: 新規/変更ロジックを既存 API と併用したとき、仕様書に書き忘れた顧客体験上の違和感がないか？"
     - "**外部契約と後方互換性**: 公開 API 仕様・エラー挙動・テナント権限モデルに意図しない破壊的変化や権限拡大が含まれていないか？"
+
+# Formal Methods Theater prevention: explicit environment assumptions under which Z3 proofs & Holdout scenarios hold.
+# If any assumption changes (e.g., single SQLite -> distributed DB), treat prior proofs as INVALID and re-verify!
+environmentAssumptions:
+  - "単一プロセス内 RLock + 単一 SQLite 永続化による直列化を前提とする（分散 DB・マルチリージョン化時は Z3/Holdout を再設計必須）"
+  - "クレジット計算は整数単位（float 禁止）、時刻境界は UTC epoch 秒の単調増加を前提とする"
+  - "外部決済・通知（Stripe / Slack）は DTU による障害モデル範囲内のみ検証済み"
+
+# Explicit Unverified Scope surfaced in Decision Brief (prevents false sense of safety from 0-finding scans)
+unverifiedScope:
+  - "セマンティック認可・Web境界脆弱性（IDOR / CSRF / SSRF / 権限昇格の業務文脈）は自動検証の射程外"
+  - "実 Stripe / 実 Slack 本番 API の仕様変更・ネットワーク実障害は DTU モックで代替しており実通信未検証"
+  - "実トラフィック負荷・長期データ肥大・UI/運用導線の非機能特性は本ハーネスでは未検証"
+
+# AI Reliability Engineering (ARE) Error Budget & Auto-Demotion / Promotion Triggers
+are:
+  maxWeeklyRevertRatePct: 5.0
+  demoteOnL0Incident: true
+  consecutiveBreachWeeksToDemote: 2
+  cleanWeeksToPromote: 4
