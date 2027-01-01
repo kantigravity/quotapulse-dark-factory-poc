@@ -69,6 +69,7 @@ def generate_custom_project(
         "factory/blueprint.py",
         "factory/explore.py",
         "factory/graduation.py",
+        "factory/operator_promote.py",
         "factory/distiller_l2.py",
         "factory/reviewers.py",
         "factory/semantic_reviewer.py",

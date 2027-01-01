@@ -324,6 +324,7 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_cross_project_expansion.py",
                 "experiments/test_ux_wave1_wave2.py",
                 "experiments/test_are_and_supply_chain.py",
+                "experiments/test_operator_promote.py",
             ]
             pytest_cmd = [factory_runner.PYTHON, "-m", "pytest", *suites, "-v"]
         else:
@@ -338,8 +339,9 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_cross_project_expansion.py",
                 "experiments/test_ux_wave1_wave2.py",
                 "experiments/test_are_and_supply_chain.py",
+                "experiments/test_operator_promote.py",
                 "-k",
-                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief or operator_l3_app_mix or cp1 or cp2 or cp3 or ux1 or ux2 or ux3 or ux4 or ux5 or ux6 or are1 or are2 or are3 or are4 or are5 or are6 or are7 or are8",
+                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief or operator_l3_app_mix or cp1 or cp2 or cp3 or ux1 or ux2 or ux3 or ux4 or ux5 or ux6 or are1 or are2 or are3 or are4 or are5 or are6 or are7 or are8 or op1 or op2 or op3 or op4 or op5 or op6",
                 "-v",
             ]
         p_res = subprocess.run(pytest_cmd, cwd=str(ROOT))
@@ -829,6 +831,26 @@ def cmd_graduate(args: argparse.Namespace) -> int:
     return 0 if res.get("graduated") else 1
 
 
+def cmd_operator_promote(args: argparse.Namespace) -> int:
+    import operator_promote as prom_mod  # noqa: E402
+
+    res = prom_mod.promote_graduation(
+        args.source,
+        repo_root=ROOT,
+        apply=args.apply,
+        commit=args.commit,
+        open_pr=args.open_pr,
+        branch_name=args.branch,
+        when_exists=args.when_exists,
+        owner=args.owner,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(prom_mod.render_promote_pretty(res))
+    return 0 if res.get("promoted") else 1
+
+
 def main() -> None:
     epilog = """\
 Role-Based Quickstart (Daily 7 Commands):
@@ -844,15 +866,16 @@ Role-Based Quickstart (Daily 7 Commands):
 
   [Platform Operator — Setup, L3 Sealing & Day-2]
     init / new-project / setup-github   Bootstrap repo, scaffold standalone SaaS, configure GitHub
+    operator-promote --from <id>        Verify receipt, promote L3 laws/holdout, seal & open L3 PR
     doctor / seal / telemetry           Check health & headroom, re-seal L3 manifest, inspect KPIs
     day2-heal / queue                   Closed-loop incident healing & parallel semantic merge queue
 
-Templates: factory/templates/{mcp.json.example, incident.example.json, queue-manifest.example.json}
+Templates: factory/templates/{mcp.json.example, incident.example.json, queue-manifest.example.json, agent-deny-policy.json.example}
 Full Guide: docs/user-guide.md"""
 
     parser = argparse.ArgumentParser(
         prog="factory-ctl",
-        description="Software Dark Factory Unified CLI (Exploration Studio, Graduation Gate, Blueprint, Sandbox, Day-2, Merge Queue)",
+        description="Software Dark Factory Unified CLI (Exploration Studio, Graduation Gate, Operator L3 Promote, Blueprint, Sandbox, Day-2, Merge Queue)",
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -864,7 +887,7 @@ Full Guide: docs/user-guide.md"""
 
     p_ver = sub.add_parser("verify-all", help="[Operator/Bootstrap] Run full verification suite (doctor + lint + blueprint + sandbox + experiments)")
     p_ver.add_argument("--skip-experiments", action="store_true")
-    p_ver.add_argument("--full", action="store_true", help="Run all empirical suites (E1-E7, T1-T5, SD1-SD6, MQ1-MQ5, C1-C5, EX1-EX11, Risk/CI, CP1-CP3, UX1-UX6)")
+    p_ver.add_argument("--full", action="store_true", help="Run all empirical suites (E1-E7, T1-T5, SD1-SD6, MQ1-MQ5, C1-C5, EX1-EX11, Risk/CI, CP1-CP3, UX1-UX6, ARE1-ARE8, OP1-OP6)")
     p_ver.set_defaults(func=cmd_verify_all)
 
     p_new = sub.add_parser("new-project", help="[Operator/Bootstrap] Scaffold a standalone Dark Factory + custom verification project")
@@ -923,6 +946,17 @@ Full Guide: docs/user-guide.md"""
     p_grad.add_argument("--deep-distill", action="store_true", help="Also run Layer 2 synthesizer + Z3 Tautology/Vacuity Meta-Checker + executable Holdout generator")
     p_grad.add_argument("--json", action="store_true")
     p_grad.set_defaults(func=cmd_graduate)
+
+    p_prom = sub.add_parser("operator-promote", help="[Operator/L3] Verify graduation receipt & atomically promote staged NLSpec, Z3 laws, Holdout, and seal manifest")
+    p_prom.add_argument("--from", dest="source", required=True, help="Graduated exp-id (under .factory-runs/graduation/<id>) or staging directory path")
+    p_prom.add_argument("--apply", action="store_true", help="Apply promotion to NLSpec, specs/laws/, holdout/, factory.yaml, and re-seal manifest (default is safe dry-run)")
+    p_prom.add_argument("--commit", action="store_true", help="Create ops/promote-<id> branch (if on main) and commit ONLY promoted L3 files with FACTORY_ACTOR=operator")
+    p_prom.add_argument("--open-pr", action="store_true", help="Push operator branch and open PR with `operator:harness-change` label (implies --commit)")
+    p_prom.add_argument("--branch", default=None, help="Optional custom branch name for --commit")
+    p_prom.add_argument("--when-exists", default=None, help="Optional Stage-2 implementation file path (e.g. app/core/foo.py) to defer promoted Holdout execution until created")
+    p_prom.add_argument("--owner", default="platform-arch", help="Owner handle for newly appended Minimal Ontology terms")
+    p_prom.add_argument("--json", action="store_true")
+    p_prom.set_defaults(func=cmd_operator_promote)
 
     p_gh = sub.add_parser("setup-github", help="[Operator] Configure CODEOWNERS, 5 labels, Actions permissions, and main branch protection")
     p_gh.add_argument("--owner", required=True, help="GitHub owner/user or org")
