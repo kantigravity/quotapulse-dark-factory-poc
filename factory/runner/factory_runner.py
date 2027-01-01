@@ -394,6 +394,71 @@ def stage_holdout() -> Tuple[bool, Dict[str, Any]]:
             parsed["deferred_holdouts"] = deferred
         all_ok = bool(parsed["passed"])
 
+    artifact_gate_entries = cfg.get("extraArtifactGates") or []
+    artifact_gate_runs: List[Dict[str, Any]] = []
+    if artifact_gate_entries and isinstance(parsed, dict):
+        scenarios = list(parsed.get("scenarios") or [])
+        passed_count = int(parsed.get("passed_count", sum(1 for s in scenarios if s.get("passed"))))
+        total_scenarios = int(parsed.get("total_scenarios", len(scenarios)))
+        threshold = float(parsed.get("threshold", 0.95))
+
+        for gate in artifact_gate_entries:
+            if not isinstance(gate, dict):
+                continue
+            g_name = str(gate.get("name") or "artifact_gate")
+            rep_rel = gate.get("reportJsonPath")
+            cmd_str = gate.get("command")
+            g_ok = False
+            g_detail = ""
+            g_dt = 0.0
+            if cmd_str:
+                ec, gout, gerr, g_dt = _run_subprocess(["/bin/bash", "-lc", str(cmd_str)])
+                total_ms = round(total_ms + g_dt, 1)
+                g_ok = ec == 0
+                try:
+                    gjson = json.loads(gout.strip().splitlines()[-1]) if gout.strip() else {}
+                    if isinstance(gjson, dict) and "passed" in gjson:
+                        g_ok = g_ok and bool(gjson["passed"])
+                except Exception:
+                    pass
+                g_detail = f"command exit={ec}" + (f" ({gerr.strip()[:120]})" if not g_ok and gerr.strip() else "")
+            elif rep_rel:
+                rp = ROOT / str(rep_rel)
+                if not rp.is_file():
+                    g_ok = False
+                    g_detail = f"Missing artifact report JSON: {rep_rel}"
+                else:
+                    try:
+                        rdata = json.loads(rp.read_text(encoding="utf-8"))
+                        g_ok = bool(rdata.get("passed"))
+                        g_detail = (
+                            f"{rep_rel}: passed={g_ok} "
+                            f"({rdata.get('passed_count', '?')}/{rdata.get('checked_count', '?')})"
+                        )
+                    except Exception as exc:
+                        g_ok = False
+                        g_detail = f"Invalid JSON in {rep_rel}: {exc}"
+            else:
+                continue
+
+            total_scenarios += 1
+            if g_ok:
+                passed_count += 1
+            else:
+                all_ok = False
+            scenarios.append({"scenario": f"ARTIFACT_GATE:{g_name}", "passed": g_ok, "detail": g_detail})
+            artifact_gate_runs.append({"name": g_name, "passed": g_ok, "detail": g_detail, "duration_ms": g_dt})
+
+        satisfaction = round(passed_count / max(1, total_scenarios), 4)
+        parsed = dict(parsed)
+        parsed["scenarios"] = scenarios
+        parsed["passed_count"] = passed_count
+        parsed["total_scenarios"] = total_scenarios
+        parsed["satisfaction_score"] = satisfaction
+        parsed["artifact_gates"] = artifact_gate_runs
+        parsed["passed"] = all_ok and satisfaction >= threshold
+        all_ok = bool(parsed["passed"])
+
     return all_ok, {"duration_ms": total_ms, "result": parsed}
 
 

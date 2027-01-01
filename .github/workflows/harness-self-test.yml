@@ -73,8 +73,8 @@ jobs:
       - name: Run Cross-Project Standalone Expansion Tests (CP1-CP3)
         run: pytest experiments/test_cross_project_expansion.py -v
 
-      - name: Run Phase 2 UX, ARE / Supply-Chain, Operator Promote & Worker/GitHub-ARE Tests
-        run: pytest experiments/test_ux_wave1_wave2.py experiments/test_are_and_supply_chain.py experiments/test_operator_promote.py experiments/test_worker_presets_and_github_are.py -v
+      - name: Run Phase 2 UX, ARE / Supply-Chain, Operator Promote, Worker/GitHub-ARE & v0.3 Domain-Agnostic Tests
+        run: pytest experiments/test_ux_wave1_wave2.py experiments/test_are_and_supply_chain.py experiments/test_operator_promote.py experiments/test_worker_presets_and_github_are.py experiments/test_v03_domain_agnostic.py -v
 
       - name: Evaluate Live GitHub ARE Error Budget & Auto-Demotion Guard
         env:

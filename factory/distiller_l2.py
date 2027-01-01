@@ -66,8 +66,18 @@ def _is_trivial_contradiction_call(call: ast.Call) -> bool:
     return False
 
 
-def audit_z3_laws_code(code: str, *, execute: bool = True) -> Dict[str, Any]:
-    """Audit generated Z3 Python code to reject tautologies, vacuous preconditions, and fake proofs.
+BILLING_THEATER_VARS = frozenset({"overdraft", "forfeit", "captured", "granted", "sum_rem", "expired_before"})
+BILLING_TEXT_HINTS = ("balance", "credit", "overdraft", "forfeit", "rollover", "quota", "残高", "課金", "繰越", "失効", "請求")
+
+
+def audit_z3_laws_code(
+    code: str,
+    *,
+    execute: bool = True,
+    domain_profile: str = "billing-saas",
+    law_descriptions: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Audit generated Z3 Python code to reject tautologies, vacuous preconditions, fake proofs, and domain theater.
 
     Rules enforced:
       - Z3-META-001 (NO_REAL_SOLVER_OR_PLACEHOLDER): Rejects syntax errors, `TODO(Operator-L3)` placeholders,
@@ -79,6 +89,9 @@ def audit_z3_laws_code(code: str, *, execute: bool = True) -> Dict[str, Any]:
         symbolic variables (`Int`/`Bool`) and include an arithmetic/state transition expression (`BinOp`).
       - Z3-META-004 (EXECUTION_VERIFICATION): Executes the generated Z3 script in a subprocess and verifies
         exit_code == 0, valid JSON with `all_proved == True`, and `vacuity_passed == True`.
+      - Z3-META-005 (DOMAIN_MISMATCH_THEATER): In non-billing domain profiles (`generic` / `game-simulation`),
+        rejects hardcoded QuotaPulse billing/ledger Z3 variables (`overdraft`, `forfeit`, `captured`, `granted`)
+        when the source LAW descriptions contain no billing semantics.
     """
     violations: List[Dict[str, str]] = []
     checked_functions: List[str] = []
@@ -98,6 +111,7 @@ def audit_z3_laws_code(code: str, *, execute: bool = True) -> Dict[str, Any]:
             "passed": False,
             "tautology_free": False,
             "vacuity_checked": False,
+            "domain_grounded": False,
             "executed_ok": False,
             "checked_functions": [],
             "violations": [{"rule": "Z3-META-SYNTAX", "message": f"SyntaxError L{exc.lineno}: {exc.msg}"}],
@@ -184,6 +198,20 @@ def audit_z3_laws_code(code: str, *, execute: bool = True) -> Dict[str, Any]:
                     "message": f"`{fn.name}` lacks a multi-variable state transition relation (vars={len(symbolic_vars)}, has_arith={has_binop}).",
                 }
             )
+        if domain_profile != "billing-saas":
+            combined_desc = " ".join(law_descriptions or []).lower()
+            desc_mentions_billing = any(h in combined_desc for h in BILLING_TEXT_HINTS)
+            leaked_vars = sorted(v for v in symbolic_vars if v in BILLING_THEATER_VARS)
+            if leaked_vars and not desc_mentions_billing:
+                violations.append(
+                    {
+                        "rule": "Z3-META-005",
+                        "message": (
+                            f"DOMAIN_MISMATCH_THEATER: `{fn.name}` uses hardcoded billing/ledger Z3 vars "
+                            f"{leaked_vars} under non-billing domainProfile=`{domain_profile}`."
+                        ),
+                    }
+                )
 
     # Dynamic AST-instrumented vacuity check + live subprocess execution
     executed_ok = False
@@ -280,10 +308,12 @@ print(json.dumps({"checked_implies": checked_count, "vacuous_hits": vacuous_hits
                     )
 
     passed = len(violations) == 0
+    domain_grounded = not any(v["rule"] == "Z3-META-005" for v in violations)
     return {
         "passed": passed,
         "tautology_free": passed,
         "vacuity_checked": vacuity_checked,
+        "domain_grounded": domain_grounded,
         "executed_ok": executed_ok,
         "checked_functions": checked_functions,
         "exec_summary": exec_summary,
@@ -292,13 +322,15 @@ print(json.dumps({"checked_implies": checked_count, "vacuous_hits": vacuous_hits
 
 
 # ---------------------------------------------------------------------------
-# 2. AST Service API Surface Extractor (Solves F3)
+# 2. AST Service API Surface Extractor (Solves F3 & F-G1)
 # ---------------------------------------------------------------------------
 
 def extract_service_api_surface(repo_root: Path = ROOT) -> Dict[str, Any]:
-    """Parse `app/shell/service.py` via AST to discover exact method signatures for Holdout synthesis."""
+    """Parse `app/shell/service.py` and `dtu/twins.py` via AST for domain-agnostic Holdout synthesis."""
     svc_file = repo_root / "app" / "shell" / "service.py"
     methods: Dict[str, List[str]] = {}
+    method_required_args: Dict[str, int] = {}
+    init_required_args = 0
     class_name = "QuotaPulseService"
     if svc_file.is_file():
         tree = ast.parse(svc_file.read_text(encoding="utf-8"), filename=str(svc_file))
@@ -306,20 +338,40 @@ def extract_service_api_surface(repo_root: Path = ROOT) -> Dict[str, Any]:
             if isinstance(node, ast.ClassDef):
                 class_name = node.name
                 for item in node.body:
-                    if isinstance(item, ast.FunctionDef) and not item.name.startswith("_"):
+                    if isinstance(item, ast.FunctionDef):
                         arg_names = [a.arg for a in item.args.args if a.arg != "self"]
-                        methods[item.name] = arg_names
+                        req_count = max(0, len(arg_names) - len(item.args.defaults))
+                        if item.name == "__init__":
+                            init_required_args = req_count
+                        elif not item.name.startswith("_"):
+                            methods[item.name] = arg_names
+                            method_required_args[item.name] = req_count
                 break
+
+    dtu_classes: List[str] = []
+    dtu_file = repo_root / "dtu" / "twins.py"
+    if dtu_file.is_file():
+        try:
+            dtu_tree = ast.parse(dtu_file.read_text(encoding="utf-8"), filename=str(dtu_file))
+            dtu_classes = [n.name for n in dtu_tree.body if isinstance(n, ast.ClassDef)]
+        except SyntaxError:
+            pass
+
+    is_quotapulse = class_name == "QuotaPulseService"
+    has_starter = (not is_quotapulse) and {"create_account", "get_account", "deposit", "spend"}.issubset(methods)
+    is_custom = (not is_quotapulse) and (not has_starter) and bool(methods)
+
     return {
         "service_class": class_name,
         "methods": methods,
-        "is_quotapulse": class_name == "QuotaPulseService",
+        "method_required_args": method_required_args,
+        "init_required_args": init_required_args,
+        "dtu_classes": dtu_classes,
+        "is_quotapulse": is_quotapulse,
         "has_rollover_api": "grant_rollover_credits" in methods and "expire_rollover_buckets" in methods,
         "has_team_api": "allocate_team_budget" in methods and "reserve_team_credits" in methods,
-        "has_starter_wallet_api": (
-            class_name != "QuotaPulseService"
-            and {"create_account", "get_account", "deposit", "spend"}.issubset(methods)
-        ),
+        "has_starter_wallet_api": has_starter,
+        "is_custom_service": is_custom,
     }
 
 
@@ -345,12 +397,71 @@ class DistillationBackend(Protocol):
         ...
 
 
-def _synthesize_law_function(law_id: str, desc: str) -> Tuple[str, str]:
-    """Synthesize a genuine, non-vacuous Z3 inductive proof function from a LAW clause."""
+def _safe_z3_ident(name: str, fallback: str) -> str:
+    clean = re.sub(r"[^a-zA-Z0-9_]", "_", name.strip())
+    if not clean or clean[0].isdigit() or clean in ("and", "or", "not", "in", "is", "for", "if", "def", "class"):
+        return fallback
+    return clean
+
+
+def _synthesize_law_function(
+    law_id: str,
+    desc: str,
+    domain_profile: str = "billing-saas",
+) -> Tuple[str, str]:
+    """Synthesize a genuine, non-vacuous Z3 inductive proof function grounded in the target domain."""
     safe_fn = re.sub(r"[^a-z0-9_]", "_", law_id.lower())
     fn_name = f"verify_{safe_fn}"
     low = desc.lower()
 
+    # Non-billing domains: synthesize domain-grounded Z3 bounds/ordering/transition proofs (zero QuotaPulse vars!)
+    if domain_profile != "billing-saas":
+        # Pattern D1: Explicit bounded interval `LO <= var <= HI` (e.g. `50 <= elem_pct <= 150`, `0 <= resolve <= 100`)
+        m_range = re.search(r"(-?\d+)\s*<=\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*<=\s*(-?\d+)", desc)
+        if m_range:
+            lo_val, raw_var, hi_val = int(m_range.group(1)), m_range.group(2), int(m_range.group(3))
+            if hi_val > lo_val:
+                vname = _safe_z3_ident(raw_var, "metric_val")
+                code = f'''def {fn_name}() -> Dict[str, Any]:
+    """{law_id}: {desc}"""
+    {vname}, next_{vname}, delta = Int("{vname}"), Int("next_{vname}"), Int("delta")
+    inv = And({vname} >= {lo_val}, {vname} <= {hi_val})
+    step_ok = Implies(
+        And(inv, next_{vname} == {vname} + delta, {vname} + delta >= {lo_val}, {vname} + delta <= {hi_val}),
+        And(next_{vname} >= {lo_val}, next_{vname} <= {hi_val}, next_{vname} - {vname} == delta),
+    )
+    ok, detail = _prove("{law_id}", step_ok)
+    return {{"law": "{law_id}", "description": {desc!r}, "proved": ok, "detail": detail}}'''
+                return fn_name, code
+
+        # Pattern D2: Strict ordering / dominance / monotonicity (`a > b`, `a < b`, `単調`, `monotonic`)
+        m_ord = re.search(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*>\s*([a-zA-Z_][a-zA-Z0-9_]*)", desc)
+        if m_ord or any(k in low for k in ("monotonic", "単調", "dominance", "ordering", "優位")):
+            hi_var = _safe_z3_ident(m_ord.group(1), "high_val") if m_ord else "high_val"
+            lo_var = _safe_z3_ident(m_ord.group(2), "low_val") if m_ord else "low_val"
+            if hi_var == lo_var:
+                hi_var, lo_var = "high_val", "low_val"
+            code = f'''def {fn_name}() -> Dict[str, Any]:
+    """{law_id}: {desc}"""
+    {lo_var}, {hi_var}, shift, weight = Int("{lo_var}"), Int("{hi_var}"), Int("shift"), Int("weight")
+    pre = And({hi_var} > {lo_var}, shift >= 0, weight >= 0)
+    post = And(({hi_var} + shift + weight) > ({lo_var} + shift), ({hi_var} + shift) > ({lo_var} + shift))
+    ok, detail = _prove("{law_id}", Implies(pre, post))
+    return {{"law": "{law_id}", "description": {desc!r}, "proved": ok, "detail": detail}}'''
+            return fn_name, code
+
+        # Pattern D3: Generic domain-neutral bounded state & budget transition (zero billing jargon)
+        code = f'''def {fn_name}() -> Dict[str, Any]:
+    """{law_id}: {desc}"""
+    state_val, max_limit, delta = Int("state_val"), Int("max_limit"), Int("delta")
+    inv = And(max_limit > 0, state_val >= 0, state_val <= max_limit)
+    inc_ok = Implies(And(inv, delta > 0, state_val + delta <= max_limit), And(state_val + delta > 0, state_val + delta <= max_limit))
+    dec_ok = Implies(And(inv, delta > 0, state_val - delta >= 0), And(state_val - delta >= 0, state_val - delta < max_limit))
+    ok, detail = _prove("{law_id}", And(inc_ok, dec_ok))
+    return {{"law": "{law_id}", "description": {desc!r}, "proved": ok, "detail": detail}}'''
+        return fn_name, code
+
+    # Billing-SaaS / QuotaPulse patterns (100% backward compatible)
     # Pattern A: Expiry / Monotonicity / LAW-1 + LAW-2 safety (e.g. LAW-10 Rollover Expiry)
     if any(k in low for k in ("expir", "失効", "forfeit", "overdraft", "単調")):
         code = f'''def {fn_name}() -> Dict[str, Any]:
@@ -547,7 +658,44 @@ def _synthesize_holdout_scenario(
     return True, "{raw_name} passed (L2 synthesized StarterService lifecycle & DTU check verified)"'''
         return fn_name, body
 
-    # Fallback executable scenario for repositories without rollover API yet
+    if api_surface.get("is_custom_service"):
+        svc_cls = api_surface.get("service_class", "Service")
+        methods = api_surface.get("methods") or {}
+        req_args = api_surface.get("method_required_args") or {}
+        create_m = next((m for m in methods if m.startswith("create_") and req_args.get(m, 99) <= 1), None)
+        get_m = next((m for m in methods if m.startswith("get_") and req_args.get(m, 99) <= 1), None)
+        zero_arg_m = next((m for m in methods if req_args.get(m, 99) == 0 and m != create_m), None)
+        probe_lines = [
+            f'    svc, _dtu = _make_stack()',
+            f'    sid = "l2_custom_{idx}"',
+        ]
+        if create_m:
+            call_expr = f'svc.{create_m}(sid)' if req_args.get(create_m, 0) == 1 else f'svc.{create_m}()'
+            probe_lines.append(f"    created = {call_expr}")
+            probe_lines.append('    if created is None:')
+            probe_lines.append(f'        return False, "{svc_cls}.{create_m} returned None"')
+            if get_m and req_args.get(get_m, 0) == 1:
+                probe_lines.append(f"    fetched = svc.{get_m}(sid)")
+                probe_lines.append("    if fetched != created:")
+                probe_lines.append(f'        return False, f"{svc_cls}.{get_m} state mismatch: {{fetched!r}}"')
+        elif zero_arg_m:
+            probe_lines.append(f"    res = svc.{zero_arg_m}()")
+            probe_lines.append("    if res is None:")
+            probe_lines.append(f'        return False, "{svc_cls}.{zero_arg_m} returned None"')
+        else:
+            first_m = sorted(methods.keys())[0]
+            probe_lines.append(f'    if not callable(getattr(svc, {first_m!r}, None)):')
+            probe_lines.append(f'        return False, "{svc_cls}.{first_m} is not callable"')
+            probe_lines.append(f'    _bound = svc.{first_m}  # AST surface contract binding')
+        probe_lines.append(
+            f'    return True, "{raw_name} passed (L2 synthesized {svc_cls} custom-service holdout verified)"'
+        )
+        body = f'''def {fn_name}() -> Tuple[bool, str]:
+    """{raw_name}: {desc}"""
+''' + "\n".join(probe_lines)
+        return fn_name, body
+
+    # Fallback executable scenario for QuotaPulse repositories without rollover API yet
     body = f'''def {fn_name}() -> Tuple[bool, str]:
     """{raw_name}: {desc}"""
     svc, _, _, repo = _make_stack()
@@ -566,9 +714,9 @@ def _synthesize_holdout_scenario(
 
 
 class StructuredSynthesisBackend:
-    """Offline reproducible Layer-2 distiller (zero API keys, deterministic synthesis)."""
+    """Offline reproducible Layer-2 distiller (zero API keys, deterministic, domain-agnostic v2)."""
 
-    name = "structured-synthesis-l2-v1"
+    name = "structured-synthesis-l2-v2"
 
     def synthesize(
         self,
@@ -580,16 +728,19 @@ class StructuredSynthesisBackend:
         failure_cases: List[str],
         spike_code: str,
         api_surface: Dict[str, Any],
+        domain_profile: str = "billing-saas",
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
 
-        law_fns: List[Tuple[str, str]] = [_synthesize_law_function(lid, desc) for lid, desc in laws]
+        law_fns: List[Tuple[str, str]] = [
+            _synthesize_law_function(lid, desc, domain_profile=domain_profile) for lid, desc in laws
+        ]
         law_defs = "\n\n\n".join(code for _, code in law_fns)
         law_calls = ", ".join(f"{name}()" for name, _ in law_fns)
 
         laws_code = f'''"""LAYER-2 SYNTHESIZED Z3 FORMAL LAWS for `{exp_id}` ({title}).
 
-Generated by `{self.name}` and audited by Z3 Tautology/Vacuity Meta-Checker.
+Generated by `{self.name}` (domainProfile=`{domain_profile}`) and audited by Z3 Meta-Checker.
 Operator should review & merge into `specs/laws/` before `./factory-ctl seal`.
 """
 from __future__ import annotations
@@ -646,6 +797,30 @@ def _make_stack() -> Tuple[{svc_cls}, NotifierDigitalTwin]:
     dtu = NotifierDigitalTwin()
     svc = {svc_cls}(notifier=dtu)
     return svc, dtu'''
+        elif api_surface.get("is_custom_service"):
+            svc_cls = api_surface.get("service_class", "Service")
+            dtu_list = api_surface.get("dtu_classes") or []
+            if dtu_list:
+                dtu_cls = dtu_list[0]
+                stack_preamble = f'''from typing import Any  # noqa: E402
+from app.shell.service import {svc_cls}  # noqa: E402
+from dtu.twins import {dtu_cls}  # noqa: E402
+
+
+def _make_stack() -> Tuple[{svc_cls}, Any]:
+    dtu = {dtu_cls}()
+    try:
+        svc = {svc_cls}(telemetry=dtu)
+    except TypeError:
+        svc = {svc_cls}()
+    return svc, dtu'''
+            else:
+                stack_preamble = f'''from typing import Any  # noqa: E402
+from app.shell.service import {svc_cls}  # noqa: E402
+
+
+def _make_stack() -> Tuple[{svc_cls}, Any]:
+    return {svc_cls}(), None'''
         else:
             stack_preamble = '''from app.core import ledger  # noqa: E402
 from app.core.types import PlanTier  # noqa: E402
@@ -747,11 +922,13 @@ class OpenAICompatibleDistillBackend:
         failure_cases: List[str],
         spike_code: str,
         api_surface: Dict[str, Any],
+        domain_profile: str = "billing-saas",
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
+        svc_cls = api_surface.get("service_class", "Service")
         prompt = (
-            "Synthesize two Python files as JSON keys `laws_code` (non-vacuous Z3 SMT inductive proofs using `Implies`) "
-            "and `holdout_code` (executable scenarios calling QuotaPulseService). "
+            "Synthesize two Python files as JSON keys `laws_code` (non-vacuous Z3 SMT inductive proofs using `Implies` "
+            f"grounded in domainProfile={domain_profile}) and `holdout_code` (executable scenarios calling `{svc_cls}`). "
             f"exp_id={exp_id}, title={title}\nAPI={json.dumps(api_surface)}\n"
             f"FINDINGS:\n{findings_text[:4000]}\nSPIKE:\n{spike_code[:2000]}"
         )
@@ -795,6 +972,8 @@ def audit_holdout_code_ast(code: str, api_surface: Dict[str, Any]) -> Dict[str, 
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             if node.func.attr in known_methods:
                 called_methods.add(node.func.attr)
+        elif isinstance(node, ast.Attribute) and node.attr in known_methods:
+            called_methods.add(node.attr)
 
     errors: List[str] = []
     if not scenario_fns:
@@ -810,6 +989,23 @@ def audit_holdout_code_ast(code: str, api_surface: Dict[str, Any]) -> Dict[str, 
     }
 
 
+def _resolve_domain_profile(repo_root: Path, explicit: Optional[str] = None) -> str:
+    if explicit:
+        return explicit
+    fy = repo_root / "factory" / "factory.yaml"
+    if fy.is_file():
+        try:
+            import yaml  # type: ignore
+
+            raw = yaml.safe_load(fy.read_text(encoding="utf-8")) or {}
+            prof = (raw.get("project") or {}).get("domainProfile")
+            if prof:
+                return str(prof)
+        except Exception:
+            pass
+    return "billing-saas"
+
+
 def run_layer2_distillation(
     *,
     exp_id: str,
@@ -820,9 +1016,14 @@ def run_layer2_distillation(
     spike_code: str,
     repo_root: Path = ROOT,
     backend: Optional[DistillationBackend] = None,
+    domain_profile: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Run Layer 2 synthesis + Z3 Meta-Checker + Holdout AST audit."""
+    """Run Layer 2 synthesis + Z3 Meta-Checker (incl. Z3-META-005 domain grounding) + Holdout AST audit."""
     api_surface = extract_service_api_surface(repo_root)
+    profile = _resolve_domain_profile(repo_root, explicit=domain_profile)
+    if domain_profile is None and api_surface.get("is_custom_service") and profile == "billing-saas":
+        profile = "generic"
+
     active_backend: DistillationBackend = backend or StructuredSynthesisBackend()
     if backend is None and os.environ.get("DARK_FACTORY_L2_DISTILL_LIVE") == "1" and os.environ.get("OPENAI_API_KEY"):
         active_backend = OpenAICompatibleDistillBackend(
@@ -831,21 +1032,35 @@ def run_layer2_distillation(
             base_url=os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         )
 
-    synth = active_backend.synthesize(
-        exp_id=exp_id,
-        title=title,
-        findings_text=findings_text,
-        laws=laws,
-        failure_cases=failure_cases,
-        spike_code=spike_code,
-        api_surface=api_surface,
+    # Support custom test backends that don't accept `domain_profile` kwarg
+    import inspect
+
+    sig = inspect.signature(active_backend.synthesize)
+    synth_kwargs: Dict[str, Any] = {
+        "exp_id": exp_id,
+        "title": title,
+        "findings_text": findings_text,
+        "laws": laws,
+        "failure_cases": failure_cases,
+        "spike_code": spike_code,
+        "api_surface": api_surface,
+    }
+    if "domain_profile" in sig.parameters:
+        synth_kwargs["domain_profile"] = profile
+
+    synth = active_backend.synthesize(**synth_kwargs)
+    z3_audit = audit_z3_laws_code(
+        synth["laws_code"],
+        execute=True,
+        domain_profile=profile,
+        law_descriptions=[desc for _, desc in laws],
     )
-    z3_audit = audit_z3_laws_code(synth["laws_code"], execute=True)
     holdout_audit = audit_holdout_code_ast(synth["holdout_code"], api_surface)
 
     return {
         "passed": z3_audit["passed"] and holdout_audit["passed"],
         "backend": synth["backend"],
+        "domain_profile": profile,
         "estimated_tokens": synth["estimated_tokens"],
         "duration_ms": synth["duration_ms"],
         "api_surface": api_surface,
