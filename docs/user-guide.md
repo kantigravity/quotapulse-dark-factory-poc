@@ -144,14 +144,14 @@ are:
 | 運用タスク | コマンド | 確認ポイント |
 | :--- | :--- | :--- |
 | 健全性・余力診断（9 項目） | `./factory-ctl doctor` | 封印整合 / MCP 遮断 / `app/core/` 85% 行数余力 / **プロダクト固有 Harness Tax** / 探索 TTL / **ARE Error Budget ＆ 自動降格判定**（`DEMOTE_AUTOMATION_IMMEDIATELY` / `PROMOTE_CANDIDATE`） |
-| 実行 KPI 確認 | `./factory-ctl telemetry` | 自律通過率・MTTR・推定トークン／コスト・Circuit Breaker 発動率・ARE Error Budget 状態 |
-| 本番障害の閉ループ修復 | `./factory-ctl day2-heal --incident <json> --cmd "<worker>"` | 雛形は [`factory/templates/incident.example.json`](../factory/templates/incident.example.json) |
-| 複数ワーカー並列合流 | `./factory-ctl queue --manifest <json>` | 雛形は [`factory/templates/queue-manifest.example.json`](../factory/templates/queue-manifest.example.json) |
+| 実行 KPI & GitHub ARE 同期 | `./factory-ctl telemetry --sync-github` | GitHub マージ済み PR・`Revert` PR・`risk:L0/L1` ラベルを自動集計し、L0 起因 Revert や 2 週連続超過で自動降格発報（CI では `--fail-on-demote`） |
+| 本番障害の閉ループ修復 | `./factory-ctl day2-heal --incident <json> --worker claude --apply` | プリセット（`claude` / `codex` / `gemini` / `aider`）または `--cmd` 指定可。雛形は [`factory/templates/incident.example.json`](../factory/templates/incident.example.json) |
+| 複数ワーカー並列合流 | `./factory-ctl queue --manifest <json>` | `QueueTask` に `worker_preset` + `task` または `worker_cmd` を指定可。雛形は [`factory/templates/queue-manifest.example.json`](../factory/templates/queue-manifest.example.json) |
 | 終了・期限切れ探索の退避 | `./factory-ctl explore prune --apply` | `killed` / `graduated` / TTL 超過バンドルを `.factory-runs/explore-archive/` へアーカイブ |
 
 **CI サプライチェーン保護と週次自己診断**:
 - `.github/workflows/` のすべての外部 Action は **40 桁フルコミット SHA でピン固定**、`requirements-harness.txt` も厳密バージョン固定されています。
-- `.github/workflows/harness-self-test.yml` が週次スケジュール（および PR 時）に全 9 スイートの回帰テストを自動実行し、ハーネス自体の劣化を検知します。
+- `.github/workflows/harness-self-test.yml` が週次スケジュールで全 11 スイートの回帰テストと **実 GitHub PR 履歴に対する ARE Error Budget 監査（`telemetry --sync-github --fail-on-demote`）** を自動実行し、ハーネス劣化や無人マージ品質低下を即検知します。
 
 ---
 
@@ -218,6 +218,11 @@ git add explore/my-idea && git commit -m "explore(my-idea): spike findings"
 ./factory-ctl lint-spec
 
 # Step 3: 実装（自律ワーカーは Holdout + .env* / .aws/ / 秘密鍵を物理除外したサンドボックスで実行）
+#         ※ プリセット（claude / codex / gemini / aider）を使うと AGENTS.md・NLSpec・deny-policy が自動配線されます。
+./factory-ctl sandbox-run --list-workers
+./factory-ctl sandbox-run --worker claude --task "specs/quota-pulse-spec.md §2.8 を実装" --dry-run-cmd
+./factory-ctl sandbox-run --worker claude --task "specs/quota-pulse-spec.md §2.8 を実装" --mode auto --apply
+# （生シェルコマンドを直接渡す場合）
 ./factory-ctl sandbox-run --cmd "<your-worker-command>" --mode auto --apply
 
 # Step 4: ローカル最終検証（5層ハーネス + 4並列専門レビュー + 予算ガード）

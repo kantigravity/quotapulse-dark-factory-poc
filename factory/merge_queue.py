@@ -40,16 +40,19 @@ sys.path.insert(0, str(ROOT / "factory"))
 
 import day2  # noqa: E402
 import sandbox  # noqa: E402
+import worker_presets  # noqa: E402
 
 
 @dataclass
 class QueueTask:
     task_id: str
     description: str
-    worker_cmd: str
+    worker_cmd: str = ""
     priority: int = 100
     mode: str = "auto"
     timeout_seconds: int = 60
+    worker_preset: Optional[str] = None
+    task: Optional[str] = None
 
 
 def _git_env() -> Dict[str, str]:
@@ -124,8 +127,21 @@ def run_merge_queue(
 
     def _exec_single(task: QueueTask) -> tuple[str, Dict[str, Any]]:
         effective_mode = task.mode if task.mode != "auto" else mode
+        cmd_str = task.worker_cmd
+        if not cmd_str and task.worker_preset:
+            resolved = worker_presets.resolve_worker_command(
+                worker_preset=task.worker_preset,
+                task=task.task or task.description,
+                repo_root=repo_root,
+                check_binary=True,
+            )
+            if not resolved["ok"]:
+                raise ValueError(f"QueueTask `{task.task_id}` preset error: {resolved['error']}")
+            cmd_str = resolved["command"]
+        if not cmd_str:
+            raise ValueError(f"QueueTask `{task.task_id}` must specify `worker_cmd` or `worker_preset`.")
         res = sandbox.run_in_sandbox(
-            task.worker_cmd,
+            cmd_str,
             mode=effective_mode,
             timeout_seconds=task.timeout_seconds,
             apply_on_pass=False,
