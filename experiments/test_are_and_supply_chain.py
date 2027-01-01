@@ -150,3 +150,124 @@ def test_are5_explore_hypothesis_includes_5_scenarios_and_type_modeling(tmp_path
     assert "Concrete Example Scenarios" in hyp
     assert "5 件の具体例シナリオ" in hyp
     assert "Illegal State Elimination" in hyp
+
+
+def test_are6_minimal_agents_md_and_reviewer_nit_cap(tmp_path: Path) -> None:
+    """ARE6: AGENTS.md stays minimal (<= 50 lines) & copied to standalone projects; reviewers cap WARN/nit at 5 while preserving all BLOCKs."""
+    import project_generator  # noqa: E402
+    import reviewers  # noqa: E402
+
+    agents_md = ROOT / "AGENTS.md"
+    assert agents_md.is_file()
+    lines = agents_md.read_text(encoding="utf-8").splitlines()
+    assert len(lines) <= 50, f"AGENTS.md bloated ({len(lines)} lines > 50)"
+    text = "\n".join(lines)
+    assert "Inverted Pyramid" in text
+    assert "Able to Fail" in text
+    assert "Unverified" in text
+
+    # Copied into standalone projects
+    dest = tmp_path / "standalone-agents"
+    project_generator.generate_custom_project(dest=dest, app_name="SlimApp", owner="testowner")
+    assert (dest / "AGENTS.md").is_file()
+    assert (dest / "factory" / "templates" / "agent-deny-policy.json.example").is_file()
+
+    # Nit cap test: stub specialist emitting 1 BLOCK + 8 WARN -> 1 BLOCK + 5 WARN kept, 3 suppressed
+    def _noisy_reviewer(_changed):
+        findings = [
+            reviewers.ReviewFinding("BLOCK", "app/x.py", 1, "B1", "real blocker", "fix"),
+            *[reviewers.ReviewFinding("WARN", "app/x.py", i + 2, f"W{i}", f"nit {i}", "opt") for i in range(8)],
+        ]
+        return reviewers.SpecialistVerdict("noisy_test", "BLOCK", 1.0, 10, None, findings, "noisy")
+
+    reviewers.SPECIALIST_REGISTRY["noisy_test"] = _noisy_reviewer
+    try:
+        res = reviewers.run_parallel_specialist_reviews(specialists=["noisy_test"], max_nits=5)
+        kept = res["verdicts"][0]["findings"]
+        assert sum(1 for f in kept if f["severity"] == "BLOCK") == 1
+        assert sum(1 for f in kept if f["severity"] == "WARN") == 5
+        assert res["suppressed_nit_count"] == 3
+    finally:
+        reviewers.SPECIALIST_REGISTRY.pop("noisy_test", None)
+
+
+def test_are7_sandbox_strips_dotenv_and_aws_secrets_and_deny_policy_blocks_admin(tmp_path: Path) -> None:
+    """ARE7: Sandbox snapshot physically strips .env*, .aws/, and private keys; deny policy regex blocks AWS *-admin & SSO escalation."""
+    import sandbox  # noqa: E402
+
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "app" / "core").mkdir(parents=True)
+    (fake_repo / "app" / "core" / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    (fake_repo / "factory" / "policies").mkdir(parents=True)
+    (fake_repo / "factory" / "policies" / "boundary-policy.json").write_text(
+        (ROOT / "factory" / "policies" / "boundary-policy.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (fake_repo / ".env").write_text("SECRET=123\n", encoding="utf-8")
+    (fake_repo / ".env.local").write_text("SECRET=456\n", encoding="utf-8")
+    (fake_repo / ".env.example").write_text("SECRET=placeholder\n", encoding="utf-8")
+    (fake_repo / "private.pem").write_text("-----BEGIN KEY-----\n", encoding="utf-8")
+    (fake_repo / ".aws").mkdir()
+    (fake_repo / ".aws" / "credentials").write_text("[prod-admin]\n", encoding="utf-8")
+
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    policy = sandbox.load_policy(fake_repo)
+    info = sandbox._copy_stripped_snapshot(fake_repo, snap, policy)
+    assert not (snap / ".env").exists()
+    assert not (snap / ".env.local").exists()
+    assert not (snap / "private.pem").exists()
+    assert not (snap / ".aws").exists()
+    assert (snap / ".env.example").is_file()
+    assert ".env" in info["stripped_paths"]
+    assert ".aws/" in info["stripped_paths"]
+
+    # Validate agent-deny-policy.json.example blocks dummy *-admin and aws sso get-role-credentials
+    deny_cfg = json.loads(
+        (ROOT / "factory" / "templates" / "agent-deny-policy.json.example").read_text(encoding="utf-8")
+    )
+    patterns = [re.compile(p) for p in deny_cfg["preToolUseGuardRegex"]]
+    for dangerous_cmd in [
+        "aws sts get-caller-identity --profile dummy-admin",
+        "AWS_PROFILE=prod-admin aws s3 ls",
+        "aws sso get-role-credentials --role-name Admin",
+        "git commit --no-verify -m bypass",
+    ]:
+        assert any(pat.search(dangerous_cmd) for pat in patterns), f"Deny regex missed: {dangerous_cmd}"
+
+
+def test_are8_minimal_ontology_metadata_and_deprecated_term_lint(tmp_path: Path) -> None:
+    """ARE8: ubiquitous-language.md carries Owner/Source/Status/Valid Period and spec_linter flags deprecated terms."""
+    import spec_linter  # noqa: E402
+
+    terms = spec_linter.load_ontology_terms(ROOT)
+    assert len(terms) >= 14
+    active = [t for t in terms if t["status"] == "active"]
+    deprecated = [t for t in terms if t["status"] == "deprecated"]
+    aliases = [t for t in terms if t["status"] == "alias"]
+    assert len(active) >= 10
+    assert any(t["term"] == "未確定予約" for t in aliases)
+    assert {t["term"] for t in deprecated} >= {"無料枠超過", "無制限繰越"}
+    assert all(t["owner"] and t["source"] and t["valid_period"] for t in terms)
+
+    # Real QuotaPulse spec stays 100/100 with zero deprecated-term warnings
+    real_lint = spec_linter.lint_spec(ROOT / "specs" / "quota-pulse-spec.md")
+    assert real_lint["readiness_score"] == 100
+    assert not any(w["code"] == "DEPRECATED_ONTOLOGY_TERM" for w in real_lint["warnings"])
+
+    # Draft spec using deprecated terms triggers DEPRECATED_ONTOLOGY_TERM warnings
+    bad_spec = tmp_path / "draft-spec.md"
+    bad_spec.write_text(
+        """# NLSpec Draft
+## 1. 機能要件（Functional Specification）
+- 無料枠超過 と 無制限繰越 を扱うテスト仕様。`idempotency_key` 必須、エラーは Error 送出、既存APIとのクロスAPI整合性を保つ。
+## 2. Formal Laws
+- LAW-1: balance >= 0
+""",
+        encoding="utf-8",
+    )
+    res = spec_linter.lint_spec(bad_spec)
+    dep_codes = [w for w in res["warnings"] if w["code"] == "DEPRECATED_ONTOLOGY_TERM"]
+    assert len(dep_codes) == 2
+    assert {w["term"] for w in dep_codes} == {"無料枠超過", "無制限繰越"}
+

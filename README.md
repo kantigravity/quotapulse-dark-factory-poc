@@ -89,9 +89,10 @@ git init -b main
 ---
 
 ## ユーザーガイド・実証レポート
+- **最小エージェント契約（逆ピラミッド原則・30行）**: `AGENTS.md`
 - **3役割別 実践ユーザーガイド（設置運営者 / 探索レーン開発者 / 量産製造レーン開発者）**: `docs/user-guide.md`
 - **3役割別 UX 監査・改善レポート（Phase 1 → Phase 2 Wave 1+2）**: `docs/ux-evaluation-and-improvements.md`
-- **IDE/MCP・Day-2・Queue 設定雛形**: `factory/templates/`（`mcp.json.example`, `incident.example.json`, `queue-manifest.example.json`）
+- **IDE/MCP・権限制御・Day-2・Queue 設定雛形**: `factory/templates/`（`mcp.json.example`, `agent-deny-policy.json.example`, `incident.example.json`, `queue-manifest.example.json`）
 - **最終総括レポート（全実証統合・良し悪し評価・導入判断基準）**: `docs/final-dark-factory-report.md`
 - **探索レーン＆Layer 2 仕様蒸留ゲート実証レポート（`EX1`–`EX11`・Trial A/B）**: `docs/exploration-lane-validation-report.md`
 - **実戦フルサイクル＆摩擦ログレポート（Credit Rollover: Explore → PR #14 → PR #15）**: `docs/credit-rollover-fullcycle-report.md`

@@ -339,7 +339,7 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_ux_wave1_wave2.py",
                 "experiments/test_are_and_supply_chain.py",
                 "-k",
-                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief or operator_l3_app_mix or cp1 or cp2 or cp3 or ux1 or ux2 or ux3 or ux4 or ux5 or ux6 or are1 or are2 or are3 or are4 or are5",
+                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief or operator_l3_app_mix or cp1 or cp2 or cp3 or ux1 or ux2 or ux3 or ux4 or ux5 or ux6 or are1 or are2 or are3 or are4 or are5 or are6 or are7 or are8",
                 "-v",
             ]
         p_res = subprocess.run(pytest_cmd, cwd=str(ROOT))

@@ -61,6 +61,7 @@ def generate_custom_project(
 
     # 2. Copy the reusable Dark Factory engine verbatim (Factory Core layer)
     reusable_files = [
+        "AGENTS.md",
         "factory-ctl",
         "requirements-harness.txt",
         ".gitignore",
@@ -82,6 +83,7 @@ def generate_custom_project(
         "factory/templates/mcp.json.example",
         "factory/templates/incident.example.json",
         "factory/templates/queue-manifest.example.json",
+        "factory/templates/agent-deny-policy.json.example",
         "mcp-server/factory_mcp_server.py",
         ".github/workflows/dark-factory-harness.yml",
     ]
