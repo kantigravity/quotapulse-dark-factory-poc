@@ -456,12 +456,20 @@ SPECIALIST_REGISTRY: Dict[str, Callable[[List[str] | None], SpecialistVerdict]] 
 }
 
 
+DEFAULT_MAX_NITS = 5
+
+
 def run_parallel_specialist_reviews(
     changed_paths: List[str] | None = None,
     specialists: List[str] | None = None,
     max_workers: int = 4,
+    max_nits: int = DEFAULT_MAX_NITS,
 ) -> Dict[str, Any]:
-    """Execute selected specialist review agents in parallel and aggregate verdicts."""
+    """Execute selected specialist review agents in parallel and aggregate verdicts.
+
+    All `BLOCK` findings are preserved verbatim; non-blocking `WARN`/`INFO` (nit) findings
+    are capped at `max_nits` total across specialists to prevent review fatigue.
+    """
     selected = specialists or list(SPECIALIST_REGISTRY.keys())
     t0 = time.perf_counter()
     verdicts: Dict[str, SpecialistVerdict] = {}
@@ -477,6 +485,22 @@ def run_parallel_specialist_reviews(
             verdicts[name] = fut.result()
 
     ordered = [verdicts[name].to_dict() for name in selected if name in verdicts]
+
+    # Enforce global nit/WARN cap (keep 100% of BLOCK findings; cap WARN/INFO to max_nits)
+    remaining_nits = max(0, int(max_nits))
+    suppressed_nits = 0
+    for v in ordered:
+        kept: List[Dict[str, Any]] = []
+        for f in v.get("findings", []):
+            if f.get("severity") == "BLOCK":
+                kept.append(f)
+            elif remaining_nits > 0:
+                kept.append(f)
+                remaining_nits -= 1
+            else:
+                suppressed_nits += 1
+        v["findings"] = kept
+
     blocked_by = [v["specialist"] for v in ordered if v["status"] == "BLOCK"]
     warned_by = [v["specialist"] for v in ordered if v["status"] == "WARN"]
     total_tokens = sum(v["estimated_tokens"] for v in ordered)
@@ -490,6 +514,8 @@ def run_parallel_specialist_reviews(
         "blocked_by": blocked_by,
         "warned_by": warned_by,
         "escalate_risk_to_l2": escalate_to_l2,
+        "max_nits": max_nits,
+        "suppressed_nit_count": suppressed_nits,
         "verdicts": ordered,
     }
 

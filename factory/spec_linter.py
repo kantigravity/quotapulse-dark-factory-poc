@@ -147,6 +147,31 @@ def lint_spec(spec_path: Path | None = None) -> Dict[str, Any]:
             if pat.search(line):
                 glossary_hints.append({"line": lineno, "message": hint})
 
+    # 4. Minimal Ontology Lint: flag any `deprecated` term defined in specs/ubiquitous-language.md
+    ontology_terms = load_ontology_terms(spec_path.parent.parent if spec_path.parent.name == "specs" else ROOT)
+    deprecated_terms = [t for t in ontology_terms if t.get("status") == "deprecated"]
+    for term_entry in deprecated_terms:
+        term = term_entry["term"]
+        for lineno, line in enumerate(lines, start=1):
+            if term in line:
+                warnings.append(
+                    {
+                        "code": "DEPRECATED_ONTOLOGY_TERM",
+                        "line": lineno,
+                        "term": term,
+                        "owner": term_entry.get("owner", ""),
+                        "source": term_entry.get("source", ""),
+                        "message": (
+                            f"L{lineno}: 廃止済みオントロジー用語 `{term}` を検出 "
+                            f"(Owner: {term_entry.get('owner', 'N/A')}, Source: {term_entry.get('source', 'N/A')})"
+                        ),
+                        "action": f"`{term_entry.get('identifier') or '推奨用語'}` へ置換してください（{term_entry.get('definition', '')}）。",
+                    }
+                )
+                break
+    if ontology_terms:
+        passed.append(f"最小オントロジー監査完了 ({len(ontology_terms)} terms, deprecated={len(deprecated_terms)})")
+
     score = 100
     score -= min(60, len(blockers) * 20)
     score -= min(30, len(warnings) * 10)
@@ -161,6 +186,42 @@ def lint_spec(spec_path: Path | None = None) -> Dict[str, Any]:
         "glossary_hints": glossary_hints,
         "passed_checks": passed,
     }
+
+
+def load_ontology_terms(repo_root: Path = ROOT) -> List[Dict[str, str]]:
+    """Parse minimal ontology metadata (Term, Identifier, Definition, Owner, Source, Status, Valid Period)."""
+    glossary_path = repo_root / "specs" / "ubiquitous-language.md"
+    if not glossary_path.is_file():
+        return []
+    entries: List[Dict[str, str]] = []
+    for line in glossary_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 3:
+            continue
+        m = re.match(r"^\*\*([^*]+)\*\*$", cells[0])
+        if not m:
+            continue
+        term = m.group(1).strip()
+        ident = cells[1].replace("`", "").strip()
+        defn = cells[2]
+        owner = cells[3].replace("`", "").strip() if len(cells) > 3 else ""
+        source = cells[4].replace("`", "").strip() if len(cells) > 4 else ""
+        status = cells[5].replace("`", "").strip().lower() if len(cells) > 5 else "active"
+        valid_period = cells[6].replace("`", "").strip() if len(cells) > 6 else ""
+        entries.append(
+            {
+                "term": term,
+                "identifier": ident,
+                "definition": defn,
+                "owner": owner,
+                "source": source,
+                "status": status or "active",
+                "valid_period": valid_period,
+            }
+        )
+    return entries
 
 
 if __name__ == "__main__":

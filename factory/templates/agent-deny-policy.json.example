@@ -1,0 +1,32 @@
+{
+  "description": "Drop-in AI coding agent permission boundary policy (prevents AWS SSO *-admin escalation, secret leaks, and L3 holdout tampering).",
+  "permissions": {
+    "deny": [
+      "Bash(aws *--profile *-admin*)",
+      "Bash(AWS_PROFILE=*-admin*)",
+      "Bash(aws sso get-role-credentials*)",
+      "Bash(git commit*--no-verify*)",
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(~/.aws/config)",
+      "Read(~/.aws/credentials)",
+      "Read(holdout/**)",
+      "Edit(~/.aws/**)",
+      "Edit(holdout/**)",
+      "Edit(specs/laws/**)",
+      "Edit(factory/policies/**)",
+      "Edit(factory/hooks/**)"
+    ]
+  },
+  "preToolUseGuardRegex": [
+    "--profile\\s+\\S*-admin\\b",
+    "AWS_PROFILE=\\S*-admin\\b",
+    "\\baws\\s+sso\\s+get-role-credentials\\b",
+    "\\bgit\\s+commit\\b.*--no-verify\\b"
+  ],
+  "verificationChecklist": [
+    "Test blocking with a dummy profile: `aws sts get-caller-identity --profile dummy-admin` MUST be denied.",
+    "Verify `~/.aws/config` cannot be modified by the coding agent.",
+    "Verify `holdout/scenarios.py` cannot be read or edited by the coding agent."
+  ]
+}

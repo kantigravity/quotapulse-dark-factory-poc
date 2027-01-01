@@ -109,8 +109,22 @@ def _set_tree_writable(path: Path, writable: bool) -> None:
         pass
 
 
+SENSITIVE_DIR_NAMES = {".aws", ".ssh", ".gnupg"}
+SENSITIVE_EXACT_FILES = {".env", ".npmrc", ".pypirc", ".netrc", "credentials.json", "service-account.json"}
+SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kubeconfig")
+
+
+def _is_sensitive_secret_file(fname: str) -> bool:
+    low = fname.lower()
+    if low.endswith((".example", ".sample", ".template")):
+        return False
+    if low in SENSITIVE_EXACT_FILES or low.startswith(".env."):
+        return True
+    return low.endswith(SENSITIVE_SUFFIXES)
+
+
 def _copy_stripped_snapshot(repo_root: Path, dest: Path, policy: Dict[str, Any]) -> Dict[str, Any]:
-    """Copy repo files to `dest`, physically stripping `.git`, L3 forbidden paths, and side-channel `experiments/`."""
+    """Copy repo files to `dest`, physically stripping `.git`, L3 forbidden paths, secrets (`.env*`/`.aws/`), and `experiments/`."""
     forbidden = list(policy.get("agentForbiddenWritePrefixes", [])) + ["experiments/"]
     writable = policy.get("agentWritablePrefixes", ["app/"])
     stripped_paths: List[str] = []
@@ -120,11 +134,14 @@ def _copy_stripped_snapshot(repo_root: Path, dest: Path, policy: Dict[str, Any])
         rel_dir = Path(current_root).relative_to(repo_root)
         rel_dir_posix = "" if str(rel_dir) == "." else rel_dir.as_posix()
 
-        # Prune ignored caches and L3 forbidden directories completely
+        # Prune ignored caches, credential dirs, and L3 forbidden directories completely
         kept_dirs: List[str] = []
         for d in sorted(dirs):
             child_rel = f"{rel_dir_posix}/{d}" if rel_dir_posix else d
             if d in IGNORED_TOP_DIRS or d == "__pycache__":
+                continue
+            if d in SENSITIVE_DIR_NAMES:
+                stripped_paths.append(child_rel + "/")
                 continue
             if _is_forbidden(child_rel, forbidden):
                 stripped_paths.append(child_rel + "/")
@@ -139,7 +156,7 @@ def _copy_stripped_snapshot(repo_root: Path, dest: Path, policy: Dict[str, Any])
             if fname.endswith((".pyc", ".pyo")):
                 continue
             child_rel = f"{rel_dir_posix}/{fname}" if rel_dir_posix else fname
-            if _is_forbidden(child_rel, forbidden):
+            if _is_sensitive_secret_file(fname) or _is_forbidden(child_rel, forbidden):
                 stripped_paths.append(child_rel)
                 continue
             src_file = Path(current_root) / fname

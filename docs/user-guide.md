@@ -86,7 +86,8 @@ GitHub 上に Level 4.5 ガバナンス（L0/L1 無人マージ＋L2/L3 `CODEOWN
 ./factory-ctl setup-github --owner <owner> --repo <repo>
 ```
 
-IDE / ADE から最小権限 MCP サーバーへ接続する場合は [`factory/templates/mcp.json.example`](../factory/templates/mcp.json.example) を `.mcp.json` としてコピーして利用できます（`specs/` のみ公開、`holdout/`・`factory/policies/` は完全遮断）。
+IDE / ADE から最小権限 MCP サーバーへ接続する場合は [`factory/templates/mcp.json.example`](../factory/templates/mcp.json.example) を `.mcp.json` としてコピーし、エージェント側の危険コマンド遮断（AWS `*-admin` / `aws sso` / `.env*` / `holdout/` 遮断）には [`factory/templates/agent-deny-policy.json.example`](../factory/templates/agent-deny-policy.json.example) を導入してください。
+リポジトリ直下の最小エージェント契約は [`AGENTS.md`](../AGENTS.md)（約 30 行・逆ピラミッド原則）に集約されており、横展開先にも自動同梱されます。
 
 ### 1.2 対象 SaaS に合わせたドメイン質問のカスタマイズ
 
