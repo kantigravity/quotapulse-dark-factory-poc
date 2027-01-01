@@ -55,6 +55,13 @@ def load_project_config() -> Dict[str, Any]:
         rq = raw.get("reviewQuestions")
         if isinstance(rq, dict):
             cfg["reviewQuestions"] = rq
+        for list_key in ("environmentAssumptions", "unverifiedScope"):
+            val = raw.get(list_key)
+            if isinstance(val, list):
+                cfg[list_key] = [str(x) for x in val]
+        are_cfg = raw.get("are")
+        if isinstance(are_cfg, dict):
+            cfg["are"] = are_cfg
     except Exception:
         # Allow running basic checks even before PyYAML is installed (e.g., pre-init doctor)
         pass
@@ -546,9 +553,37 @@ def render_decision_brief(
     else:
         lines.append("- **人間判断は不要です（L0/L1）**: 全5層ハーネス＋4専門レビューが通過しており、このまま自動マージ可能です。")
 
+    cfg = load_project_config()
+    unverified_items = list(
+        cfg.get("unverifiedScope")
+        or [
+            "セマンティック認可・Web境界脆弱性（IDOR / CSRF / SSRF）は自動検証の射程外",
+            "実外部 SaaS API の本番挙動・負荷・UI 操作性は DTU モックで代替しており未検証",
+        ]
+    )
+    changed_non_py = [
+        (p[2:] if p.startswith("./") else p.lstrip("/"))
+        for p in (data.get("changed_paths") or [])
+        if not p.endswith(".py")
+    ]
+    if changed_non_py:
+        preview = ", ".join(f"`{p}`" for p in changed_non_py[:5])
+        suffix = f" ほか {len(changed_non_py) - 5} 件" if len(changed_non_py) > 5 else ""
+        unverified_items.append(f"非 Python 変更ファイル（{preview}{suffix}）の実運用挙動は Z3/PBT 対象外")
+
+    env_assumptions = list(cfg.get("environmentAssumptions") or [])
+    lines.extend(["", "### 🔍 4. Unverified Scope & 証明前提（機械検証の射程外）", ""])
+    lines.append("- **Unverified（自動検証で保証されない領域）**:")
+    for item in unverified_items:
+        lines.append(f"  - {item}")
+    if env_assumptions:
+        lines.append("- **Environment Assumptions（この前提が変わると既存 Z3/Holdout 証明は無効化）**:")
+        for a in env_assumptions:
+            lines.append(f"  - {a}")
+
     arch_warns = stages["arch"].get("warnings", [])
     if arch_warns:
-        lines.append("\n### ⚠️ 4. 運営者向け早期警告（Arch Fitness 余力監視）")
+        lines.append("\n### ⚠️ 5. 運営者向け早期警告（Arch Fitness 余力監視）")
         for w in arch_warns:
             lines.append(f"- `{w}`")
 

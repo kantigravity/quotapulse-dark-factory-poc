@@ -1,4 +1,4 @@
-name: Harness Self-Test (7 Fault-Injection Audit)
+name: Harness Self-Test (Able-to-Fail Fault Injection & Full Suite Audit)
 
 on:
   workflow_dispatch:
@@ -10,14 +10,14 @@ permissions:
 
 jobs:
   audit-harness-integrity:
-    name: Verify Guardrails Catch E1-E6 Regressions
+    name: Verify Guardrails Catch E1-E6 & Full Capability Suites
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: "pip"
@@ -26,12 +26,12 @@ jobs:
       - name: Install harness dependencies
         run: pip install -r requirements-harness.txt
 
-      - name: Run 7 Controlled Fault-Injection Experiments & Assert Detection
+      - name: Run 7 Controlled Fault-Injection Experiments (Able-to-Fail Check)
         run: |
-          python3 experiments/run_experiments.py
+          python3 experiments/run_experiments.py --out .factory-runs/experiments-results.json
           python3 - <<'PY'
-          import json, sys
-          data = json.load(open("experiments/results.json", encoding="utf-8"))
+          import json
+          data = json.load(open(".factory-runs/experiments-results.json", encoding="utf-8"))
           by_id = {e["id"]: e for e in data["experiments"]}
 
           for eid in [
@@ -48,7 +48,7 @@ jobs:
           assert by_id["E6_spec_ambiguity_blindspot"]["factory_decision"] == "AWAITING_HUMAN_STOP_GATE", (
               "E6 did not trigger L2 Human Stop Gate!"
           )
-          print("ALL 7 DARK FACTORY INTEGRITY ASSERTIONS PASSED!")
+          print("ALL 7 DARK FACTORY ABLE-TO-FAIL ASSERTIONS PASSED!")
           PY
 
       - name: Run Blueprint Circuit Breaker & 4-Specialist Review Tests (T1-T5)
@@ -62,3 +62,15 @@ jobs:
 
       - name: Run Deterministic vs Semantic Review Boundary Tests (C1-C5)
         run: pytest experiments/test_semantic_review_boundary.py -v
+
+      - name: Run Exploration Studio, Graduation & Layer 2 Distillation Tests (EX1-EX11)
+        run: pytest experiments/test_explore_and_graduation.py -v
+
+      - name: Run Level 4.5 Risk Gate, Auto-Merge & Mechanical Enforcement Tests
+        run: pytest experiments/test_risk_gate_and_automerge.py -v
+
+      - name: Run Cross-Project Standalone Expansion Tests (CP1-CP3)
+        run: pytest experiments/test_cross_project_expansion.py -v
+
+      - name: Run Phase 2 UX & ARE / Supply-Chain Tests (UX1-UX6, ARE1-ARE5)
+        run: pytest experiments/test_ux_wave1_wave2.py experiments/test_are_and_supply_chain.py -v

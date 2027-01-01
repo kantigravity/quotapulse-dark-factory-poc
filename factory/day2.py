@@ -126,6 +126,7 @@ def summarize_telemetry(ledger_path: Path = DEFAULT_LEDGER_PATH) -> Dict[str, An
             "day2_runs": 0,
             "day2_healed": 0,
             "day2_avg_mttr_ms": None,
+            "are_governance": evaluate_are_governance([]),
         }
 
     by_type: Dict[str, int] = {}
@@ -181,6 +182,8 @@ def summarize_telemetry(ledger_path: Path = DEFAULT_LEDGER_PATH) -> Dict[str, An
         if vals
     }
 
+    are_gov = evaluate_are_governance(entries)
+
     return {
         "ledger_path": str(ledger_path),
         "total_runs": total,
@@ -197,10 +200,138 @@ def summarize_telemetry(ledger_path: Path = DEFAULT_LEDGER_PATH) -> Dict[str, An
         "day2_runs": day2_runs,
         "day2_healed": day2_healed,
         "day2_avg_mttr_ms": round(sum(day2_mttrs) / len(day2_mttrs), 1) if day2_mttrs else None,
+        "are_governance": are_gov,
+    }
+
+
+def _iso_week_key(entry: Dict[str, Any]) -> str:
+    if entry.get("week"):
+        return str(entry["week"])
+    ts = str(entry.get("timestamp_utc") or "")
+    if len(ts) >= 10:
+        try:
+            d = datetime.strptime(ts[:10], "%Y-%m-%d").date()
+            iso = d.isocalendar()
+            return f"{iso.year}-W{iso.week:02d}"
+        except ValueError:
+            pass
+    return "unknown"
+
+
+def evaluate_are_governance(
+    entries: List[Dict[str, Any]],
+    *,
+    max_weekly_revert_rate_pct: float = 5.0,
+    demote_on_l0_incident: bool = True,
+    consecutive_breach_weeks_to_demote: int = 2,
+    clean_weeks_to_promote: int = 4,
+) -> Dict[str, Any]:
+    """Evaluate AI Reliability Engineering (ARE) error budget & auto-demotion/promotion triggers."""
+    try:
+        import factory_runner  # noqa: E402
+
+        are_cfg = factory_runner.load_project_config().get("are") or {}
+        if isinstance(are_cfg, dict):
+            max_weekly_revert_rate_pct = float(are_cfg.get("maxWeeklyRevertRatePct", max_weekly_revert_rate_pct))
+            demote_on_l0_incident = bool(are_cfg.get("demoteOnL0Incident", demote_on_l0_incident))
+            consecutive_breach_weeks_to_demote = int(
+                are_cfg.get("consecutiveBreachWeeksToDemote", consecutive_breach_weeks_to_demote)
+            )
+            clean_weeks_to_promote = int(are_cfg.get("cleanWeeksToPromote", clean_weeks_to_promote))
+    except Exception:
+        pass
+
+    l0_incidents = 0
+    weekly: Dict[str, Dict[str, int]] = {}
+    for e in entries:
+        tier = str(e.get("risk_tier", "")).upper()
+        reverted = bool(e.get("reverted", False))
+        post_inc = bool(e.get("post_merge_incident", False))
+        if tier == "L0" and (reverted or post_inc):
+            l0_incidents += 1
+        wk = _iso_week_key(e)
+        if wk == "unknown":
+            continue
+        bucket = weekly.setdefault(wk, {"runs": 0, "reverts": 0, "incidents": 0})
+        bucket["runs"] += 1
+        if reverted:
+            bucket["reverts"] += 1
+        if post_inc:
+            bucket["incidents"] += 1
+
+    weekly_summary: List[Dict[str, Any]] = []
+    for wk in sorted(weekly):
+        b = weekly[wk]
+        rate = round((b["reverts"] / max(1, b["runs"])) * 100.0, 2)
+        breached = rate > max_weekly_revert_rate_pct or b["incidents"] > 0
+        weekly_summary.append(
+            {
+                "week": wk,
+                "runs": b["runs"],
+                "reverts": b["reverts"],
+                "incidents": b["incidents"],
+                "revert_rate_pct": rate,
+                "breached": breached,
+            }
+        )
+
+    consecutive_breach = 0
+    for w in reversed(weekly_summary):
+        if w["breached"]:
+            consecutive_breach += 1
+        else:
+            break
+
+    consecutive_clean = 0
+    for w in reversed(weekly_summary):
+        if not w["breached"] and w["runs"] > 0:
+            consecutive_clean += 1
+        else:
+            break
+
+    if demote_on_l0_incident and l0_incidents > 0:
+        action = "DEMOTE_AUTOMATION_IMMEDIATELY"
+        rationale = (
+            f"L0 post-merge incident/revert detected ({l0_incidents} event(s)): "
+            "immediately demote automation by 1 tier and audit risk classification."
+        )
+    elif consecutive_breach >= consecutive_breach_weeks_to_demote:
+        action = "DEMOTE_AUTOMATION_IMMEDIATELY"
+        rationale = (
+            f"Error budget breached for {consecutive_breach} consecutive weeks "
+            f"(threshold > {max_weekly_revert_rate_pct}% revert rate or post-merge incident): demote automation by 1 tier."
+        )
+    elif consecutive_clean >= clean_weeks_to_promote:
+        action = "PROMOTE_CANDIDATE"
+        rationale = (
+            f"{consecutive_clean} consecutive clean weeks within error budget "
+            f"(<= {max_weekly_revert_rate_pct}% revert rate, 0 L0 incidents): eligible to review autonomy promotion."
+        )
+    else:
+        action = "HOLD"
+        rationale = (
+            f"Within ARE error budget (L0 incidents=0, consecutive breach weeks={consecutive_breach}, "
+            f"clean weeks={consecutive_clean}/{clean_weeks_to_promote})."
+        )
+
+    return {
+        "action": action,
+        "rationale": rationale,
+        "l0_post_merge_incidents": l0_incidents,
+        "consecutive_breach_weeks": consecutive_breach,
+        "consecutive_clean_weeks": consecutive_clean,
+        "thresholds": {
+            "max_weekly_revert_rate_pct": max_weekly_revert_rate_pct,
+            "demote_on_l0_incident": demote_on_l0_incident,
+            "consecutive_breach_weeks_to_demote": consecutive_breach_weeks_to_demote,
+            "clean_weeks_to_promote": clean_weeks_to_promote,
+        },
+        "weekly": weekly_summary[-8:],
     }
 
 
 def render_telemetry_pretty(summary: Dict[str, Any]) -> str:
+    are = summary.get("are_governance") or {}
     lines = [
         "=== Software Dark Factory Run Ledger Telemetry ===",
         f"Ledger          : {summary['ledger_path']}",
@@ -211,6 +342,7 @@ def render_telemetry_pretty(summary: Dict[str, Any]) -> str:
         f"Budget Totals   : {summary['total_tokens']} est. tokens | ${summary['total_cost_usd']:.4f} | CB trips: {summary['circuit_breaker_trips']}",
         f"Specialist BLOCK: {summary['specialist_blocks'] or 'none'}",
         f"Day-2 Healing   : {summary['day2_healed']}/{summary['day2_runs']} healed | Avg MTTR: {summary['day2_avg_mttr_ms']} ms",
+        f"ARE Governance  : [{are.get('action', 'HOLD')}] {are.get('rationale', '')}",
     ]
     return "\n".join(lines)
 
