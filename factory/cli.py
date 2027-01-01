@@ -326,6 +326,7 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_are_and_supply_chain.py",
                 "experiments/test_operator_promote.py",
                 "experiments/test_worker_presets_and_github_are.py",
+                "experiments/test_v03_domain_agnostic.py",
             ]
             pytest_cmd = [factory_runner.PYTHON, "-m", "pytest", *suites, "-v"]
         else:
@@ -342,8 +343,9 @@ def cmd_verify_all(args: argparse.Namespace) -> int:
                 "experiments/test_are_and_supply_chain.py",
                 "experiments/test_operator_promote.py",
                 "experiments/test_worker_presets_and_github_are.py",
+                "experiments/test_v03_domain_agnostic.py",
                 "-k",
-                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief or operator_l3_app_mix or cp1 or cp2 or cp3 or ux1 or ux2 or ux3 or ux4 or ux5 or ux6 or are1 or are2 or are3 or are4 or are5 or are6 or are7 or are8 or op1 or op2 or op3 or op4 or op5 or op6 or w1 or w2 or w3 or ga1 or ga2 or ga3 or ga4",
+                "c1 or c2 or c3 or c4 or c5 or sd1 or sd2 or sd6 or ex1 or ex2 or ex3 or ex6 or risk_classification or codeowners or ci_workflow or decision_brief or operator_l3_app_mix or cp1 or cp2 or cp3 or ux1 or ux2 or ux3 or ux4 or ux5 or ux6 or are1 or are2 or are3 or are4 or are5 or are6 or are7 or are8 or op1 or op2 or op3 or op4 or op5 or op6 or w1 or w2 or w3 or ga1 or ga2 or ga3 or ga4 or v03_",
                 "-v",
             ]
         p_res = subprocess.run(pytest_cmd, cwd=str(ROOT))
@@ -366,16 +368,21 @@ def cmd_new_project(args: argparse.Namespace) -> int:
         owner=args.owner,
         from_explore=from_exp,
         override_fit_reason=getattr(args, "override_fit", None),
+        domain_profile=getattr(args, "domain_profile", None),
     )
     print(f"=== Generated Standalone Dark Factory Project: {info['app_name']} ===")
     print(f"  Location : {info['project_dir']}")
     print(f"  Owner    : @{info['owner']}")
+    if info.get("domain_profile"):
+        print(f"  Profile  : {info['domain_profile']}")
     if info.get("graduated_from"):
         print(f"  Graduated: {info['graduated_from']} (receipt={info['graduation_receipt_sha256'][:16]})")
-    print("\nNext steps to boot & verify your new factory:")
+    print("\nNext steps to boot & verify your new factory (2-stage bootstrap commit):")
     print(f"  cd {info['project_dir']}")
-    print("  git init -b main")
-    print("  ./factory-ctl init")
+    print("  git init -b main && ./factory-ctl init")
+    print("  git add .gitignore .github AGENTS.md README.md factory-ctl requirements-harness.txt factory dtu holdout mcp-server specs")
+    print('  FACTORY_ACTOR=operator git commit -m "ops(bootstrap): stage 1 L3 harness & specs"')
+    print('  git add app && git commit -m "feat(bootstrap): stage 2 starter app"')
     print("  ./factory-ctl run --format pretty")
     return 0
 
@@ -820,6 +827,7 @@ def cmd_explore(args: argparse.Namespace) -> int:
             title=args.title,
             ttl_days=args.ttl,
             owner=args.owner,
+            domain_profile=getattr(args, "domain_profile", None),
         )
         if args.json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -912,6 +920,8 @@ def cmd_graduate(args: argparse.Namespace) -> int:
         out_dir=out_dir,
         override_fit_reason=args.override_fit,
         deep_distill=getattr(args, "deep_distill", False),
+        domain_profile=getattr(args, "domain_profile", None),
+        mark_graduated=getattr(args, "mark_graduated", False),
     )
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -976,7 +986,7 @@ Full Guide: docs/user-guide.md"""
 
     p_ver = sub.add_parser("verify-all", help="[Operator/Bootstrap] Run full verification suite (doctor + lint + blueprint + sandbox + experiments)")
     p_ver.add_argument("--skip-experiments", action="store_true")
-    p_ver.add_argument("--full", action="store_true", help="Run all empirical suites (E1-E7, T1-T5, SD1-SD6, MQ1-MQ5, C1-C5, EX1-EX11, Risk/CI, CP1-CP3, UX1-UX6, ARE1-ARE8, OP1-OP6)")
+    p_ver.add_argument("--full", action="store_true", help="Run all empirical suites (E1-E7, T1-T5, SD1-SD6, MQ1-MQ5, C1-C5, EX1-EX11, Risk/CI, CP1-CP3, UX1-UX6, ARE1-ARE8, OP1-OP6, v0.3)")
     p_ver.set_defaults(func=cmd_verify_all)
 
     p_new = sub.add_parser("new-project", help="[Operator/Bootstrap] Scaffold a standalone Dark Factory + custom verification project")
@@ -985,6 +995,7 @@ Full Guide: docs/user-guide.md"""
     p_new.add_argument("--owner", default=os.environ.get("USER", "your-github-handle"), help="GitHub handle for CODEOWNERS")
     p_new.add_argument("--from-explore", default=None, help="Optional 0->1 Exploration Bundle path to distill & seed into the new factory")
     p_new.add_argument("--override-fit", default=None, help="Optional rationale to override THIN_SHIP Factory Fit verdict")
+    p_new.add_argument("--domain-profile", choices=["billing-saas", "generic", "game-simulation"], default=None, help="Domain profile for NLSpec lint and Layer 2 distillation")
     p_new.set_defaults(func=cmd_new_project)
 
     p_exp = sub.add_parser("explore", help="[Explorer] Layer 0 zero-harness-tax Exploration Studio (init / status / check / kill / prune / prompt)")
@@ -997,6 +1008,7 @@ Full Guide: docs/user-guide.md"""
     pe_init.add_argument("--title", default=None)
     pe_init.add_argument("--ttl", type=int, default=14)
     pe_init.add_argument("--owner", default=os.environ.get("USER", "operator"))
+    pe_init.add_argument("--domain-profile", choices=["billing-saas", "generic", "game-simulation"], default=None)
     pe_init.add_argument("--json", action="store_true")
     pe_init.set_defaults(func=cmd_explore)
 
@@ -1032,7 +1044,9 @@ Full Guide: docs/user-guide.md"""
     p_grad.add_argument("--from", dest="source", required=True, help="Exploration ID or path (in-repo explore/<id> or external 0->1 dir)")
     p_grad.add_argument("--out", default=None, help="Optional staging directory (defaults to .factory-runs/graduation/<exp-id>)")
     p_grad.add_argument("--override-fit", default=None, help="Rationale to override THIN_SHIP economic verdict")
-    p_grad.add_argument("--deep-distill", action="store_true", help="Also run Layer 2 synthesizer + Z3 Tautology/Vacuity Meta-Checker + executable Holdout generator")
+    p_grad.add_argument("--deep-distill", action="store_true", help="Also run Layer 2 synthesizer + Z3 Tautology/Vacuity/Grounding Meta-Checker + executable Holdout generator")
+    p_grad.add_argument("--domain-profile", choices=["billing-saas", "generic", "game-simulation"], default=None, help="Override domain profile for spec lint & L2 synthesis")
+    p_grad.add_argument("--mark-graduated", action="store_true", help="Update explore.yaml status to `graduated` so `explore prune --apply` archives cleanly")
     p_grad.add_argument("--json", action="store_true")
     p_grad.set_defaults(func=cmd_graduate)
 

@@ -67,12 +67,35 @@ ROUNDING_DECIDED = re.compile(r"(切り捨て|切り上げ|floor|ceil).*(採用|
 TIMEZONE_DECIDED = re.compile(r"(UTC|JST).*(採用|固定|基準とする)", re.IGNORECASE)
 
 
-def lint_spec(spec_path: Path | None = None) -> Dict[str, Any]:
+VALID_DOMAIN_PROFILES = ("billing-saas", "generic", "game-simulation")
+
+
+def load_domain_profile(repo_root: Path = ROOT) -> str:
+    """Resolve `project.domainProfile` from factory/factory.yaml (defaults to `billing-saas`)."""
+    yaml_path = repo_root / "factory" / "factory.yaml"
+    if yaml_path.is_file():
+        try:
+            import yaml  # type: ignore
+
+            raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+            prof = (raw.get("project") or {}).get("domainProfile")
+            if isinstance(prof, str) and prof.strip() in VALID_DOMAIN_PROFILES:
+                return prof.strip()
+        except Exception:
+            pass
+    return "billing-saas"
+
+
+def lint_spec(spec_path: Path | None = None, *, domain_profile: str | None = None) -> Dict[str, Any]:
     if spec_path is None:
         spec_path = default_spec_path(ROOT)
+    inferred_root = spec_path.parent.parent if spec_path.parent.name == "specs" else ROOT
+    profile = domain_profile if domain_profile in VALID_DOMAIN_PROFILES else load_domain_profile(inferred_root)
+
     if not spec_path.exists():
         return {
             "spec_path": str(spec_path),
+            "domain_profile": profile,
             "ready_for_autonomous_run": False,
             "readiness_score": 0,
             "blockers": [{"code": "SPEC_MISSING", "message": f"Spec file not found: {spec_path}"}],
@@ -107,6 +130,9 @@ def lint_spec(spec_path: Path | None = None) -> Dict[str, Any]:
     for key, pat, label in REQUIRED_SECTIONS:
         if pat.search(text):
             passed.append(f"{label} を検出")
+        elif key == "idempotency" and profile != "billing-saas":
+            # Non-billing domains (generic / game-simulation) may opt out of mandatory idempotency_key
+            continue
         else:
             item = {
                 "code": f"MISSING_{key.upper()}",
@@ -118,8 +144,8 @@ def lint_spec(spec_path: Path | None = None) -> Dict[str, Any]:
             else:
                 blockers.append(item)
 
-    # 3. Domain-specific billing/money ambiguity check
-    if BILLING_KEYWORDS.search(text):
+    # 3. Domain-specific billing/money ambiguity check (billing-saas profile only)
+    if profile == "billing-saas" and BILLING_KEYWORDS.search(text):
         if ROUNDING_DECIDED.search(text):
             passed.append("課金・返金の端数丸めポリシーが確定済み")
         else:
@@ -148,7 +174,7 @@ def lint_spec(spec_path: Path | None = None) -> Dict[str, Any]:
                 glossary_hints.append({"line": lineno, "message": hint})
 
     # 4. Minimal Ontology Lint: flag any `deprecated` term defined in specs/ubiquitous-language.md
-    ontology_terms = load_ontology_terms(spec_path.parent.parent if spec_path.parent.name == "specs" else ROOT)
+    ontology_terms = load_ontology_terms(inferred_root)
     deprecated_terms = [t for t in ontology_terms if t.get("status") == "deprecated"]
     for term_entry in deprecated_terms:
         term = term_entry["term"]
@@ -179,6 +205,7 @@ def lint_spec(spec_path: Path | None = None) -> Dict[str, Any]:
 
     return {
         "spec_path": str(spec_path.relative_to(ROOT)) if spec_path.is_relative_to(ROOT) else str(spec_path),
+        "domain_profile": profile,
         "ready_for_autonomous_run": len(blockers) == 0,
         "readiness_score": score,
         "blockers": blockers,

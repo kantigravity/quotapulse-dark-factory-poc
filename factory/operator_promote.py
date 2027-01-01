@@ -636,7 +636,7 @@ def promote_graduation(
         tmp.write(merged_spec)
         tmp_spec_path = Path(tmp.name)
     try:
-        lint_preview = spec_linter.lint_spec(tmp_spec_path)
+        lint_preview = spec_linter.lint_spec(tmp_spec_path, domain_profile=spec_linter.load_domain_profile(rroot))
     finally:
         tmp_spec_path.unlink(missing_ok=True)
 

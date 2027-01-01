@@ -217,7 +217,14 @@ def _build_nlspec_patch(
     functional: str,
     decisions: str,
     invariants: str,
+    *,
+    domain_profile: str = "billing-saas",
 ) -> str:
+    decisions_heading = (
+        "確定済みビジネス意思決定ログ（課金・運用ポリシー）"
+        if domain_profile == "billing-saas"
+        else "確定済み設計・運用意思決定ログ（Domain Decisions）"
+    )
     if mode == "greenfield_0_to_1":
         return f"""# NLSpec: {title} (Distilled from Exploration `{exp_id}`)
 
@@ -227,7 +234,7 @@ def _build_nlspec_patch(
 ## 2. 絶対に破ってはならない不変条件（Formal Laws）
 {invariants}
 
-## 3. 確定済みビジネス意思決定ログ（課金・運用ポリシー）
+## 3. {decisions_heading}
 {decisions}
 """
     return f"""<!-- Distilled Feature Spec Patch from Exploration `{exp_id}` -->
@@ -238,7 +245,7 @@ def _build_nlspec_patch(
 ### 追加不変条件・クロスAPI整合性ルール（Formal Laws & Cross-API）
 {invariants}
 
-### 追加確定済みビジネス意思決定ログ
+### 追加{decisions_heading}
 {decisions}
 """
 
@@ -307,6 +314,29 @@ HOLDOUT_SEEDS = [
 '''
 
 
+def _dedupe_blockers(blockers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Eliminate triplicate TODO/ambiguity blocker noise across findings + patch + candidate lint (solves F-G5)."""
+    seen_exact: set[Tuple[str, str]] = set()
+    placeholder_snippets: set[str] = set()
+    deduped: List[Dict[str, Any]] = []
+    for b in blockers:
+        code = str(b.get("code", ""))
+        msg = str(b.get("message", ""))
+        # Extract quoted line snippet if present (e.g. `-> \`...\`` or `— \`...\``)
+        m_snip = re.search(r"`([^`]{4,})`", msg.split("—")[-1] if "—" in msg else msg.split("->")[-1])
+        snip = m_snip.group(1).strip() if m_snip else ""
+        if code == "UNRESOLVED_FINDINGS_PLACEHOLDER" and snip:
+            placeholder_snippets.add(snip)
+        if code == "UNRESOLVED_AMBIGUITY" and snip and snip in placeholder_snippets:
+            continue
+        key = (code, snip or msg)
+        if key in seen_exact:
+            continue
+        seen_exact.add(key)
+        deduped.append(b)
+    return deduped
+
+
 def graduate_bundle(
     bundle_dir: Path,
     *,
@@ -317,6 +347,8 @@ def graduate_bundle(
     existing_glossary_path: Optional[Path] = None,
     deep_distill: bool = False,
     l2_backend: Optional[Any] = None,
+    domain_profile: Optional[str] = None,
+    mark_graduated: bool = False,
 ) -> Dict[str, Any]:
     """Run the Graduation Gate: Factory Fit -> 4-Layer Distillation -> lint-spec 100/100 -> Receipt."""
     bdir = bundle_dir.resolve()
@@ -335,6 +367,11 @@ def graduate_bundle(
     exp_id = str(md.get("id") or bdir.name)
     title = str(md.get("title") or exp_id)
     mode = str(md.get("mode") or "feature_1_to_10")
+    effective_profile = (
+        domain_profile
+        or (str(md.get("domain_profile")).strip() if md.get("domain_profile") else None)
+        or spec_linter.load_domain_profile(rroot)
+    )
 
     # 1. Factory Fit Economic Gate
     econ = load_economics(rroot)
@@ -410,7 +447,15 @@ def graduate_bundle(
         )
 
     # 3. Build distilled NLSpec and run real `spec_linter.lint_spec()` (100/100 required!)
-    nlspec_patch = _build_nlspec_patch(exp_id, title, mode, functional, decisions, invariants)
+    nlspec_patch = _build_nlspec_patch(
+        exp_id,
+        title,
+        mode,
+        functional,
+        decisions,
+        invariants,
+        domain_profile=effective_profile,
+    )
 
     if mode == "feature_1_to_10":
         spec_file = existing_spec_path or spec_linter.default_spec_path(rroot)
@@ -424,12 +469,12 @@ def graduate_bundle(
     stage_dir.mkdir(parents=True, exist_ok=True)
     candidate_spec_path = stage_dir / "nlspec_candidate.md"
     candidate_spec_path.write_text(candidate_full_spec, encoding="utf-8")
-    lint_result = spec_linter.lint_spec(candidate_spec_path)
+    lint_result = spec_linter.lint_spec(candidate_spec_path, domain_profile=effective_profile)
 
     # Also lint the patch itself for unresolved ambiguity/billing markers
     patch_only_path = stage_dir / "nlspec_patch.md"
     patch_only_path.write_text(nlspec_patch, encoding="utf-8")
-    patch_lint = spec_linter.lint_spec(patch_only_path)
+    patch_lint = spec_linter.lint_spec(patch_only_path, domain_profile=effective_profile)
     for b in patch_lint["blockers"]:
         if b["code"] == "UNRESOLVED_AMBIGUITY":
             blockers.append(b)
@@ -440,6 +485,8 @@ def graduate_bundle(
         for w in lint_result["warnings"]:
             blockers.append({"code": f"LINT_WARNING_AS_GATE:{w['code']}", "message": w["message"]})
 
+    blockers = _dedupe_blockers(blockers)
+
     if blockers:
         # Clean up partial candidate files and refuse receipt issuance
         candidate_spec_path.unlink(missing_ok=True)
@@ -449,6 +496,7 @@ def graduate_bundle(
             "graduated": False,
             "exp_id": exp_id,
             "mode": mode,
+            "domain_profile": effective_profile,
             "factory_fit": fit,
             "spec_lint": lint_result,
             "blockers": blockers,
@@ -481,7 +529,7 @@ def graduate_bundle(
     checklist_text = f"""# Operator L3 PR Checklist — Graduation of `{exp_id}`
 
 - **Title**: {title}
-- **Mode**: `{mode}`
+- **Mode**: `{mode}` | **Domain Profile**: `{effective_profile}`
 - **Factory Fit**: `{fit['decision']}` (`NetMonthly=${fit['economics']['net_monthly_usd']}/mo`)
 - **Spec Pre-Flight Score**: `{lint_result['readiness_score']}/100` (Blockers: 0, Warnings: 0)
 - **Extracted Laws**: {', '.join(lid for lid, _ in laws)}
@@ -526,6 +574,7 @@ def graduate_bundle(
             spike_code="\n\n".join(spike_chunks),
             repo_root=rroot,
             backend=l2_backend,
+            domain_profile=effective_profile,
         )
         if not l2_res["passed"]:
             candidate_spec_path.unlink(missing_ok=True)
@@ -542,6 +591,7 @@ def graduate_bundle(
                 "graduated": False,
                 "exp_id": exp_id,
                 "mode": mode,
+                "domain_profile": effective_profile,
                 "factory_fit": fit,
                 "spec_lint": lint_result,
                 "layer2_distillation": {
@@ -559,6 +609,7 @@ def graduate_bundle(
         staged_files["holdout_scenarios_l2.py"] = l2_res["holdout_code"]
         l2_summary = {
             "backend": l2_res["backend"],
+            "domain_profile": l2_res.get("domain_profile", effective_profile),
             "passed": True,
             "estimated_tokens": l2_res["estimated_tokens"],
             "duration_ms": l2_res["duration_ms"],
@@ -566,6 +617,7 @@ def graduate_bundle(
                 "passed": l2_res["z3_meta_audit"]["passed"],
                 "tautology_free": l2_res["z3_meta_audit"]["tautology_free"],
                 "vacuity_checked": l2_res["z3_meta_audit"]["vacuity_checked"],
+                "domain_grounded": l2_res["z3_meta_audit"].get("domain_grounded", True),
                 "executed_ok": l2_res["z3_meta_audit"]["executed_ok"],
                 "checked_functions": l2_res["z3_meta_audit"]["checked_functions"],
             },
@@ -590,6 +642,7 @@ def graduate_bundle(
         "exp_id": exp_id,
         "title": title,
         "mode": mode,
+        "domain_profile": effective_profile,
         "source_bundle": str(bdir),
         "staging_dir": str(stage_dir),
         "factory_fit": fit,
@@ -618,6 +671,9 @@ def graduate_bundle(
         json.dumps(receipt_payload, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
+    if mark_graduated:
+        explore.mark_graduated_bundle(bdir, receipt_sha256=receipt_digest)
+        receipt_payload["bundle_marked_graduated"] = True
     return receipt_payload
 
 

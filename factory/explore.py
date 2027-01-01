@@ -78,6 +78,7 @@ def init_bundle(
     title: Optional[str] = None,
     ttl_days: int = 14,
     owner: str = "operator",
+    domain_profile: Optional[str] = None,
     today: Optional[dt.date] = None,
 ) -> Dict[str, Any]:
     """Scaffold a minimal Exploration Bundle (explore.yaml, hypothesis.md, findings.md, spike/)."""
@@ -97,18 +98,22 @@ def init_bundle(
     created_str = _today(today).isoformat()
     display_title = title or f"Exploration: {clean_id}"
 
+    md_obj: Dict[str, Any] = {
+        "id": clean_id,
+        "title": display_title,
+        "mode": mode,
+        "created_at": created_str,
+        "ttl_days": int(ttl_days),
+        "status": "active",
+        "owner": owner,
+    }
+    if domain_profile:
+        md_obj["domain_profile"] = domain_profile
+
     meta = {
         "apiVersion": "openfactory.dev/v0.2-explore",
         "kind": "ExplorationBundle",
-        "metadata": {
-            "id": clean_id,
-            "title": display_title,
-            "mode": mode,
-            "created_at": created_str,
-            "ttl_days": int(ttl_days),
-            "status": "active",
-            "owner": owner,
-        },
+        "metadata": md_obj,
         "factoryFit": {
             "expected_monthly_dark_prs": 20,
             "expected_service_count": 1,
@@ -563,6 +568,35 @@ def kill_bundle(
         "status": "killed",
         "killed_at": md["killed_at"],
         "kill_reason": reason or "",
+    }
+
+
+def mark_graduated_bundle(
+    bundle_dir: Path,
+    *,
+    receipt_sha256: Optional[str] = None,
+    today: Optional[dt.date] = None,
+) -> Dict[str, Any]:
+    """Mark an exploration bundle as `graduated` cleanly without manual YAML editing (solves F-G4)."""
+    bdir = bundle_dir.resolve()
+    meta_path = bdir / "explore.yaml"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"Exploration metadata not found: {meta_path}")
+    meta = _load_yaml(meta_path)
+    md = meta.setdefault("metadata", {})
+    exp_id = str(md.get("id") or bdir.name)
+    prev_status = str(md.get("status", "active"))
+    md["status"] = "graduated"
+    md["graduated_at"] = _today(today).isoformat()
+    if receipt_sha256:
+        md["graduation_receipt_sha256"] = receipt_sha256
+    meta_path.write_text(_dump_yaml(meta), encoding="utf-8")
+    return {
+        "exp_id": exp_id,
+        "bundle_dir": str(bdir),
+        "previous_status": prev_status,
+        "status": "graduated",
+        "graduated_at": md["graduated_at"],
     }
 
 
