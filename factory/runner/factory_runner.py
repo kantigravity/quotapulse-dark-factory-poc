@@ -270,26 +270,60 @@ def audit_formal_script_integrity(code: str) -> List[str]:
 
 def stage_formal() -> Tuple[bool, Dict[str, Any]]:
     cfg = load_project_config()
-    formal_path = ROOT / cfg["formalScript"]
-    meta_violations = (
-        audit_formal_script_integrity(formal_path.read_text(encoding="utf-8"))
-        if formal_path.is_file()
-        else [f"Z3_META_MISSING: formal script not found: {cfg['formalScript']}"]
-    )
-    code, out, err, dt_ms = _run_subprocess([PYTHON, cfg["formalScript"]])
-    try:
-        parsed = json.loads(out)
-    except Exception:
-        parsed = {"raw_stdout": out, "raw_stderr": err}
-    proofs = parsed.get("proofs") if isinstance(parsed, dict) else None
-    if not proofs:
-        meta_violations.append("Z3_META_EMPTY_PROOFS: formal script reported zero proved laws")
-    passed = (code == 0) and (len(meta_violations) == 0)
+    scripts: List[str] = [cfg["formalScript"]]
+    for extra in cfg.get("extraFormalScripts") or []:
+        if isinstance(extra, str) and extra not in scripts:
+            scripts.append(extra)
+
+    meta_violations: List[str] = []
+    all_proofs: List[Any] = []
+    total_ms = 0.0
+    all_ok = True
+    primary_parsed: Dict[str, Any] = {}
+    extra_results: List[Dict[str, Any]] = []
+
+    for idx, script_rel in enumerate(scripts):
+        formal_path = ROOT / script_rel
+        if formal_path.is_file():
+            m_viols = audit_formal_script_integrity(formal_path.read_text(encoding="utf-8"))
+            meta_violations.extend(f"[{script_rel}] {v}" if idx > 0 else v for v in m_viols)
+        else:
+            meta_violations.append(f"Z3_META_MISSING: formal script not found: {script_rel}")
+            all_ok = False
+            continue
+
+        code, out, err, dt_ms = _run_subprocess([PYTHON, script_rel])
+        total_ms = round(total_ms + dt_ms, 1)
+        try:
+            parsed = json.loads(out)
+        except Exception:
+            parsed = {"raw_stdout": out, "raw_stderr": err}
+
+        proofs = parsed.get("proofs") if isinstance(parsed, dict) else None
+        if not proofs:
+            meta_violations.append(f"Z3_META_EMPTY_PROOFS: formal script reported zero proved laws ({script_rel})")
+        else:
+            all_proofs.extend(proofs)
+        if code != 0:
+            all_ok = False
+
+        if idx == 0:
+            primary_parsed = parsed if isinstance(parsed, dict) else {"raw": parsed}
+        else:
+            extra_results.append({"script": script_rel, "passed": code == 0, "duration_ms": dt_ms, "result": parsed})
+
+    combined_result = dict(primary_parsed)
+    combined_result["proofs"] = all_proofs
+    if extra_results:
+        combined_result["extra_scripts"] = extra_results
+        combined_result["all_proved"] = all_ok and bool(primary_parsed.get("all_proved", True))
+
+    passed = all_ok and (len(meta_violations) == 0)
     return passed, {
-        "duration_ms": dt_ms,
+        "duration_ms": total_ms,
         "meta_audit_passed": len(meta_violations) == 0,
         "meta_violations": meta_violations,
-        "result": parsed,
+        "result": combined_result,
     }
 
 
@@ -306,7 +340,61 @@ def stage_holdout() -> Tuple[bool, Dict[str, Any]]:
         parsed = json.loads(out)
     except Exception:
         parsed = {"raw_stdout": out, "raw_stderr": err}
-    return code == 0, {"duration_ms": dt_ms, "result": parsed}
+
+    total_ms = dt_ms
+    all_ok = code == 0
+    extra_entries = cfg.get("extraHoldoutScripts") or []
+    deferred: List[Dict[str, str]] = []
+    extra_runs: List[Dict[str, Any]] = []
+
+    if extra_entries and isinstance(parsed, dict):
+        scenarios = list(parsed.get("scenarios") or [])
+        passed_count = int(parsed.get("passed_count", 0))
+        total_scenarios = int(parsed.get("total_scenarios", len(scenarios)))
+        threshold = float(parsed.get("threshold", 0.95))
+
+        for entry in extra_entries:
+            if isinstance(entry, str):
+                script_rel, when_exists = entry, None
+            elif isinstance(entry, dict) and entry.get("script"):
+                script_rel = str(entry["script"])
+                when_exists = str(entry["whenExists"]) if entry.get("whenExists") else None
+            else:
+                continue
+
+            if when_exists and not (ROOT / when_exists).exists():
+                deferred.append({"script": script_rel, "whenExists": when_exists})
+                continue
+
+            ec, eout, eerr, edt = _run_subprocess([PYTHON, script_rel])
+            total_ms = round(total_ms + edt, 1)
+            try:
+                eparsed = json.loads(eout)
+            except Exception:
+                eparsed = {"raw_stdout": eout, "raw_stderr": eerr, "passed": False}
+            e_scenarios = eparsed.get("scenarios") if isinstance(eparsed, dict) else []
+            if isinstance(e_scenarios, list):
+                scenarios.extend(e_scenarios)
+                passed_count += int(eparsed.get("passed_count", sum(1 for s in e_scenarios if s.get("passed"))))
+                total_scenarios += int(eparsed.get("total_scenarios", len(e_scenarios)))
+            if ec != 0:
+                all_ok = False
+            extra_runs.append({"script": script_rel, "passed": ec == 0, "duration_ms": edt})
+
+        satisfaction = round(passed_count / max(1, total_scenarios), 4)
+        parsed = dict(parsed)
+        parsed["scenarios"] = scenarios
+        parsed["passed_count"] = passed_count
+        parsed["total_scenarios"] = total_scenarios
+        parsed["satisfaction_score"] = satisfaction
+        parsed["passed"] = all_ok and satisfaction >= threshold
+        if extra_runs:
+            parsed["extra_holdout_runs"] = extra_runs
+        if deferred:
+            parsed["deferred_holdouts"] = deferred
+        all_ok = bool(parsed["passed"])
+
+    return all_ok, {"duration_ms": total_ms, "result": parsed}
 
 
 def run_pipeline(changed_paths: List[str] | None = None, actor: str = "agent") -> Dict[str, Any]:

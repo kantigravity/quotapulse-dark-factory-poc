@@ -17,7 +17,7 @@
 ## 3. Minimal Daily Commands
 - **Explore**: `./factory-ctl explore init|check|kill|prune` -> `./factory-ctl graduate --from <id> --deep-distill`
 - **Build**: `./factory-ctl triage <paths>` -> `./factory-ctl lint-spec` -> `./factory-ctl blueprint --changed <paths>`
-- **Operate**: `./factory-ctl doctor` | `./factory-ctl seal` | `./factory-ctl telemetry`
+- **Operate**: `./factory-ctl doctor` | `./factory-ctl operator-promote` | `./factory-ctl seal` | `./factory-ctl telemetry`
 
 ## 4. Session & Review Hygiene
 - Keep sessions short-lived and stateless (Design = Issue / Spec, Implementation = PR).

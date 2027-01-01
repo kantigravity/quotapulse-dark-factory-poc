@@ -52,7 +52,7 @@ flowchart LR
 | :--- | :--- |
 | **探索レーン開発者** | `explore init` → `explore check` → `graduate --deep-distill`（捨てる時は `explore kill` → `explore prune --apply`） |
 | **量産レーン開発者** | `triage` → `lint-spec` → `blueprint`（PR 時は CI が `brief` を自動投稿） |
-| **設置・運営者** | `doctor` / `seal`（初回のみ `init`・`new-project`・`setup-github`） |
+| **設置・運営者** | `doctor` / `operator-promote` / `seal`（初回のみ `init`・`new-project`・`setup-github`） |
 
 ---
 
@@ -100,7 +100,7 @@ reviewQuestions:
   domainItems:
     - "**顧客契約・業務規定との合致**: 承認フロー・権限境界の決定値は、利用規約・社内規程の期待と一致しているか？"
     - "**既存機能との業務フロー違和感**: 既存 API と併用したとき、仕様書に書き忘れた顧客体験上の違和感がないか？"
-    - "**外部契約と後方互換性**: 公開 API 仕様・エラー挙動・テナント権限モデルに意図しない破壊的変化がないか？"
+    - "**外部契約と後方互換性**: 公開 API 仕様・エラー挙動・テナント権限モデルに意図しない破壊的変化や権限拡大が含まれていないか？"
 
 # 2. Z3 証明・Holdout が成立する環境前提（Formal Methods Theater 防止：前提変更時は再検証必須）
 environmentAssumptions:
@@ -122,26 +122,21 @@ are:
 
 ### 1.3 探索からの昇格受入と L3 ハーネス先行 PR（2段階パイプライン前半）
 
-探索レーンの `./factory-ctl graduate --deep-distill` が通ると、`.factory-runs/graduation/<exp-id>/` に以下がステージングされます：
-- `nlspec_patch.md` / `nlspec_candidate.md`（100/100 検証済み）
-- `ubiquitous_language_patch.md`
-- `laws_l2_verified.py`（Z3 恒真/空虚メタ監査通過済み）
-- `holdout_scenarios_l2.py`（実行可能 Holdout シナリオ候補）
-- `graduation_receipt.json`
-
-運営者はプロダクト実装（`app/`）を一切混ぜず、L3 ハーネス資産のみを先行 PR としてマージします：
+探索レーンの `./factory-ctl graduate --deep-distill` が通ると、`.factory-runs/graduation/<exp-id>/` に 4 層成果物と SHA-256 署名付き `graduation_receipt.json` がステージングされます。
+運営者は手作業コピー不要で、`./factory-ctl operator-promote` により改ざん検証・L3 統合・`factory.yaml` 登録・`seal`・5 層検証・運営者コミット／PR 作成まで一括実行できます（`app/` に未コミット変更がある場合は 2 段階パイプライン違反として自動ブロック）：
 
 ```bash
-# 1. ステージング成果物をレビューし、specs/*-spec.md / specs/laws/ / holdout/scenarios.py へ統合
-# 2. Spec 100/100 確認 & SHA-256 封印更新
-./factory-ctl lint-spec
-./factory-ctl seal
+# 1. まず安全な Dry-Run で Receipt SHA-256 / NLSpec 100点 / Z3 メタ監査 / 対象ファイルを確認
+./factory-ctl operator-promote --from <exp-id>
 
-# 3. 運営者モードでコミット（通常の git commit はエージェント境界として L3 を拒否します）
-FACTORY_ACTOR=operator git commit -m "ops(harness): register <feature> laws and holdout"
+# 2. L3 資産へアトミック昇格 + factory.yaml 登録 + SHA-256 再封印 + 5層検証（失敗時は自動ロールバック）
+#    ※ Stage 2 の実装ファイルができるまで Holdout 実行を待機させたい場合は --when-exists を指定
+./factory-ctl operator-promote --from <exp-id> --apply
+# （Stage 2 実装ファイル作成後に Holdout を自動有効化する場合）
+./factory-ctl operator-promote --from <exp-id> --apply --when-exists app/core/<new_module>.py
 
-# 4. operator:harness-change ラベル付きで PR 作成・承認マージ
-gh pr create --label "operator:harness-change" ...
+# 3. 運営者ブランチ作成・FACTORY_ACTOR=operator コミット・L3 PR 作成まで一気通貫で行う場合
+./factory-ctl operator-promote --from <exp-id> --apply --commit --open-pr
 ```
 
 ### 1.4 Day-2 運用・監視・障害修復
